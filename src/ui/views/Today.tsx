@@ -139,7 +139,7 @@ export function Today() {
           </div>
 
           <div className="card" id="card-workout">
-            <div className="card-head"><Icon.run className="icon" /><div><h4>운동</h4><div className="card-sub">{w ? `${w.routine.name} · ${DAY_STATUS_LABEL[w.status]}` : '오늘 예정된 루틴이 없어요'}</div></div><span className="spacer" />{w && <span className="pill">{w.estMinutes}분</span>}</div>
+            <div className="card-head"><Icon.run className="icon" /><div><h4>운동</h4><div className="card-sub">{w ? `${w.routine.name} · ${DAY_STATUS_LABEL[w.status]}` : data.sessions[0] ? `${data.sessions[0].name} · ${DAY_STATUS_LABEL[data.sessions[0].status]} (오늘만)` : '오늘 예정된 운동이 없어요'}</div></div><span className="spacer" />{w && <span className="pill">{w.estMinutes}분</span>}</div>
             {w && <div className="card-sub mt">{w.items.map(itemLabel).join(' · ')}</div>}
             <div className="card-actions">
               {w && w.status !== 'done' && <>
@@ -149,7 +149,7 @@ export function Today() {
               </>}
               {w && w.status !== 'planned' && <button className="btn small ghost" onClick={() => act(() => call('workout.adjust', data.today, w.routine.id, 'reset'))}>원래대로</button>}
               {w?.rpe != null && <span className="chip">체감 난이도 {w.rpe}</span>}
-              {!w && <><button className="btn small" onClick={() => openModal({ kind: 'recommend' })}>추천 받기</button><button className="btn small" onClick={() => openModal({ kind: 'routine' })}>루틴 만들기</button></>}
+              {!w && <button className="btn small" onClick={() => navigate('workout')}>지금 맞는 운동 보기</button>}
             </div>
           </div>
 

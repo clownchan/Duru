@@ -9,6 +9,7 @@ import { addDays, DateStr, isValidDate, isValidTime, kstDate, weekday } from '..
 import { GameItem, isSafeHttpUrl, normalizeUrl, parseEventTimes, sortItems, classify, SourceType } from '../domain/games';
 import { Meal, weeklyFeedback, suggestTags, MealSlot } from '../domain/meals';
 import { CalendarEvent, EditScope, EventPatch, expandEvents, planDelete, planEdit } from '../domain/recurrence';
+import { RecentWorkout, suggestNow, typeOfItems } from '../domain/workout';
 import { Checkin, effectiveItems, ExerciseItem, recommend, Routine, shortenItems, estimateMinutes, DayStatus } from '../domain/workout';
 import { AppSettings, newId, Store } from '../storage/db';
 import { collectAll, FetchText, SourceResult } from './collector';
@@ -56,6 +57,7 @@ export class DuruApi {
     const anns = this.store.listAnniversaries().map((a) => ({ ...a, dday: dday(a, today), next: nextAnniversary(a, today) })).sort((a, b) => a.dday - b.dday);
     const checkin = this.store.listCheckins(today, today)[0] ?? null;
     const workout = this.workoutForDate(today);
+    const sessions = this['workout.sessions'](today);
     const meals = this.store.listMeals(today, today);
     const plans = this.store.listMealPlans(today, addDays(today, 1));
     const games = this.store.listGames().filter((g) => g.enabled);
@@ -68,7 +70,7 @@ export class DuruApi {
       todos: visibleTodos.map((t) => ({ title: t.title, done: t.done, dueDate: t.dueDate })),
       anniversaries: anns.map((a) => ({ title: a.title, dday: a.dday })),
       checkinToday: checkin ? { fatigue: checkin.fatigue, sleepHours: checkin.sleepHours } : null,
-      workoutToday: workout[0] ? { name: workout[0].routine.name, status: workout[0].status } : null,
+      workoutToday: workout[0] ? { name: workout[0].routine.name, status: workout[0].status } : sessions[0] ? { name: sessions[0].name, status: sessions[0].status } : null,
       mealsToday: meals.length,
       gameEndingSoon: items.filter((i) => i.endsAt).map((i) => ({ game: gameName.get(i.gameId)!, title: i.title, endsAt: i.endsAt! })),
       newGameItems: newItems,
@@ -77,7 +79,7 @@ export class DuruApi {
     const inbox = this.store.listReminderLog(now - 7 * 86400000).filter((r) => !r.seen && (r.status === 'missed' || r.status === 'held'));
     const sources = this.store.listSources();
     return {
-      now, today, settings: s, briefing, occurrences: occ, upcoming, todos: visibleTodos, anniversaries: anns.slice(0, 5), checkin, workout, meals, mealPlans: plans,
+      now, today, settings: s, briefing, occurrences: occ, upcoming, todos: visibleTodos, anniversaries: anns.slice(0, 5), checkin, workout, sessions, meals, mealPlans: plans,
       games: items.slice(0, 6).map((i) => ({ ...i, gameName: gameName.get(i.gameId)! })),
       lastGameRefreshAt: s.lastGameRefreshAt,
       sourceProblems: sources.filter((x) => x.enabled && ['network', 'parse', 'blocked'].includes(x.lastStatus)).length,
@@ -238,6 +240,56 @@ export class DuruApi {
     if (opts.rpe != null) must(opts.rpe >= 1 && opts.rpe <= 10, '체감 난이도는 1~10이에요.');
     return this.store.setWorkoutDay({ date, routineId, status: 'done', itemsOverride: prev?.itemsOverride ?? null, rpe: opts.rpe ?? null });
   }
+
+  // ---------- 지금 나에게 맞는 운동 (v2) ----------
+  private recentWorkouts(today: DateStr, days = 7): RecentWorkout[] {
+    const from = addDays(today, -days);
+    const routines = new Map(this.store.listRoutines().map((r) => [r.id, r]));
+    const out: RecentWorkout[] = [];
+    for (const d of this.store.listWorkoutDays(from, today)) {
+      const r = routines.get(d.routineId);
+      if (d.status !== 'done' || !r) continue;
+      const items = d.itemsOverride ?? r.items;
+      out.push({ date: d.date, type: typeOfItems(items, r.source.startsWith('template:') ? r.source.slice(9) : null), name: r.name, rpe: d.rpe });
+    }
+    for (const x of this.store.listSessions(from, today)) {
+      if (x.status !== 'done') continue;
+      out.push({ date: x.date, type: typeOfItems(x.items, x.source.startsWith('suggest:') ? x.source.slice(8) : null), name: x.name, rpe: x.rpe });
+    }
+    return out.sort((a, b) => b.date.localeCompare(a.date));
+  }
+  'workout.now'() {
+    const today = this.today();
+    const s = this.store.getSettings();
+    const checkin = this.store.listCheckins(today, today)[0] ?? null;
+    const recent = this.recentWorkouts(today);
+    return { today, checkin, recent, result: suggestNow(s.profile, today, checkin, recent) };
+  }
+  'workout.sessions'(date?: DateStr) {
+    const d = date ?? this.today();
+    return this.store.listSessions(d, d).map((x) => ({ ...x, estMinutes: estimateMinutes(x.items) }));
+  }
+  /** 확인한 추천을 '그날만' 계획에 넣는다. 루틴·주간 계획은 바꾸지 않는다. */
+  'workout.addSession'(x: { date?: DateStr; name: string; items: ExerciseItem[]; source: string; reasons?: string[] }) {
+    const date = x.date ?? this.today();
+    must(isValidDate(date), '날짜를 확인해 주세요.');
+    must(x.name?.trim() && x.items?.length, '운동 구성을 확인해 주세요.');
+    must(x.items.every((i) => i.name?.trim() && i.sets >= 1 && i.sets <= 20 && (i.reps != null || i.seconds != null)), '동작마다 세트와 횟수 또는 시간을 확인해 주세요.');
+    const id = newId('ws_');
+    this.store.saveSession({ id, date, name: x.name.trim(), items: x.items, source: x.source, reasons: x.reasons ?? [], status: 'planned', rpe: null });
+    return id;
+  }
+  'workout.sessionAdjust'(id: string, action: 'done' | 'short' | 'reset' | 'delete', opts: { rpe?: number | null } = {}) {
+    const all = this.store.listSessions('0000-01-01', '9999-12-31');
+    const x = all.find((s) => s.id === id);
+    must(x, '운동을 찾을 수 없어요.');
+    if (action === 'delete') return this.store.deleteSession(id);
+    if (action === 'short') return this.store.saveSession({ ...x!, items: shortenItems(x!.items), status: 'short' });
+    if (action === 'reset') return this.store.saveSession({ ...x!, status: 'planned', rpe: null });
+    if (opts.rpe != null) must(opts.rpe >= 1 && opts.rpe <= 10, '체감 난이도는 1~10이에요.');
+    return this.store.saveSession({ ...x!, status: 'done', rpe: opts.rpe ?? null });
+  }
+  'workout.recent'() { return this.recentWorkouts(this.today()); }
 
   // ---------- 식사 ----------
   'meals.range'(from: DateStr, to: DateStr) {

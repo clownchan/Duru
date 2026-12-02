@@ -371,6 +371,18 @@ export function RecommendModal() {
   );
 }
 
+export function SessionDoneForm({ id, name }: { id: string; name: string }) {
+  const { closeModal } = useApp();
+  const act = useAction();
+  const [rpe, setRpe] = useState<number | null>(null);
+  const save = async () => { await act(() => call('workout.sessionAdjust', id, 'done', { rpe }), '운동 완료! 수고했어요.'); closeModal(); };
+  return (
+    <Modal title={`${name} 완료`} onClose={closeModal} foot={<><button className="btn" onClick={closeModal}>취소</button><button className="btn primary" onClick={save}>완료로 기록</button></>}>
+      <Field group label="체감 난이도(선택)" hint="1 아주 쉬움 · 5 적당 · 10 매우 힘듦"><Scale name="체감 난이도" value={rpe} onChange={setRpe} min={1} max={10} /></Field>
+    </Modal>
+  );
+}
+
 export function WorkoutDoneForm({ date, routineId, name }: { date: string; routineId: string; name: string }) {
   const { closeModal } = useApp();
   const act = useAction();
@@ -580,7 +592,7 @@ export function useModalRenderer() {
   return useMemo(() => ({
     event: EventForm, todo: TodoForm, anniv: AnnivForm, checkin: CheckinForm, meal: MealForm, reminder: ReminderForm, routine: RoutineForm,
     recommend: RecommendModal, workoutDone: WorkoutDoneForm, onboarding: Onboarding, game: GameForm, source: SourceForm, manualNews: ManualNewsForm,
-    gameToEvent: GameToEventForm, inbox: InboxModal, foodPick: FoodPicker, manualFood: ManualFoodForm, foodDb: FoodDbModal,
+    gameToEvent: GameToEventForm, inbox: InboxModal, foodPick: FoodPicker, sessionDone: SessionDoneForm, manualFood: ManualFoodForm, foodDb: FoodDbModal,
   } as Record<string, (p: any) => JSX.Element | null>), []);
 }
 

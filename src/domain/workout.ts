@@ -270,3 +270,126 @@ export function itemLabel(it: ExerciseItem): string {
   const per = sec != null ? (sec >= 60 ? `${Math.floor(sec / 60)}분${sec % 60 ? ` ${sec % 60}초` : ''}` : `${sec}초`) : `${it.reps ?? 0}회`;
   return it.sets > 1 ? `${it.name} ${it.sets}세트 × ${per}` : `${it.name} ${per}`;
 }
+
+// ---------------------------------------------------------------------------
+// 지금 나에게 맞는 운동 (v2): 오늘 컨디션·최근 운동·목표·경험·장비·시간으로 한 가지를 고른다.
+// 체중은 쓰지 않는다. 진단·재활 처방을 하지 않는다.
+
+export type WorkoutType = 'strength' | 'cardio' | 'light-cardio' | 'recovery';
+export const TYPE_LABEL: Record<WorkoutType, string> = { strength: '근력', cardio: '유산소', 'light-cardio': '가벼운 유산소', recovery: '회복·스트레칭' };
+export const TEMPLATE_TYPE: Record<string, WorkoutType> = {
+  'walk-mobility': 'light-cardio', 'stretch-recovery': 'recovery', 'bodyweight-basic': 'strength', 'cardio-interval-low': 'cardio',
+  'dumbbell-full': 'strength', 'band-upper': 'strength', 'gym-machine': 'strength',
+};
+
+/** 루틴 동작 구성으로 종류 추정(사용자가 만든 루틴용) */
+export function typeOfItems(items: ExerciseItem[], templateId?: string | null): WorkoutType {
+  if (templateId && TEMPLATE_TYPE[templateId]) return TEMPLATE_TYPE[templateId];
+  const reps = items.filter((i) => i.reps != null).length;
+  return reps >= items.length / 2 ? 'strength' : 'cardio';
+}
+
+export interface RecentWorkout { date: string; type: WorkoutType; name: string; rpe: number | null }
+
+export interface NowPlan { templateId: string; type: WorkoutType; name: string; items: ExerciseItem[]; estMinutes: number; excluded: string[] }
+export type NowResult =
+  | { ok: false; missing: string[]; notes: string[] }
+  | { ok: true; pick: NowPlan; reasons: string[]; lighter: NowPlan & { reason: string }; notes: string[]; caution: string | null };
+
+function applyAvoid(t: Template, avoid: string[]): { items: ExerciseItem[]; excluded: string[] } {
+  const items: ExerciseItem[] = [];
+  const excluded: string[] = [];
+  for (const it of t.items) {
+    const bad = (it.tags ?? []).find((tag) => avoid.includes(tag));
+    if (!bad) { items.push({ ...it }); continue; }
+    const alt = t.alternatives?.[bad];
+    const label = AVOID_TAGS.find((a) => a.tag === bad)?.label ?? bad;
+    if (alt && !(alt.tags ?? []).some((tag) => avoid.includes(tag))) { items.push({ ...alt }); excluded.push(`'${it.name}' → '${alt.name}' (피하고 싶은 동작: ${label})`); }
+    else excluded.push(`'${it.name}' 제외 (피하고 싶은 동작: ${label})`);
+  }
+  return { items, excluded };
+}
+
+function planFor(t: Template, avoid: string[], minutes: number): NowPlan & { shortened: boolean } {
+  const a = applyAvoid(t, avoid);
+  let items = a.items;
+  let shortened = false;
+  if (estimateMinutes(items) > minutes) { items = shortenItems(items); shortened = true; }
+  return { templateId: t.id, type: TEMPLATE_TYPE[t.id], name: t.name, items, estMinutes: estimateMinutes(items), excluded: a.excluded, shortened };
+}
+
+export function suggestNow(p: Profile, today: string, checkinToday: Checkin | null, recent: RecentWorkout[]): NowResult {
+  const missing: string[] = [];
+  if (!p.goal) missing.push('목표');
+  if (!p.experience) missing.push('운동 경험');
+  if (!p.minutesPerSession) missing.push('한 번에 쓸 수 있는 시간');
+  const notes: string[] = [];
+  if (!checkinToday) notes.push('오늘 컨디션(수면·피로·근육통)을 기록하면 그에 맞춰 골라 드려요. 지금은 컨디션을 모르는 상태로 골랐어요.');
+  if (missing.length) return { ok: false, missing, notes };
+  const goal = p.goal!, exp = p.experience!, minutes = p.minutesPerSession!;
+  const have = new Set<Equipment>(['none', ...p.equipment]);
+  const reasons: string[] = [];
+  let caution: string | null = null;
+
+  // 오늘 컨디션
+  const c = checkinToday;
+  const lowBits: string[] = [];
+  if (c?.fatigue != null && c.fatigue >= 4) lowBits.push(`피로 ${c.fatigue}/5`);
+  if (c?.sleepHours != null && c.sleepHours < 5.5) lowBits.push(`수면 ${c.sleepHours}시간`);
+  if (c?.soreness != null && c.soreness >= 2) lowBits.push(c.soreness >= 3 ? '근육통 심함' : '근육통 있음');
+  const low = lowBits.length > 0;
+  const severeSore = c?.soreness != null && c.soreness >= 3;
+  if (severeSore) caution = '근육통이 심하다고 기록했어요. 통증이 날카롭거나 며칠 계속되면 운동을 쉬고 전문가와 상의해 주세요.';
+
+  // 최근 운동
+  const doneToday = recent.filter((r) => r.date === today);
+  const yesterday = recent.filter((r) => r.date < today).sort((a, b) => b.date.localeCompare(a.date))[0];
+  const daysSince = yesterday ? Math.round((Date.parse(today) - Date.parse(yesterday.date)) / 86400000) : null;
+  const hardRecent = recent.filter((r) => r.date < today && (r.rpe ?? 0) >= 8);
+
+  const pool = TEMPLATES.filter((t) => t.equipment.every((e) => have.has(e)) && t.levels.includes(exp));
+  const score = (t: Template): number => {
+    const ty = TEMPLATE_TYPE[t.id];
+    let s = 0;
+    if (t.goals.includes(goal)) s += 3;
+    if (goal === 'strength' && ty === 'strength') s += 2;
+    if ((goal === 'weight' || goal === 'fitness') && (ty === 'cardio' || ty === 'light-cardio')) s += 1;
+    s -= Math.max(0, Math.ceil((t.minutes - minutes) / 10));
+    if (t.equipment.length) s += 1;
+    if (low) s += t.light ? 6 : -6;
+    if (severeSore) s += ty === 'recovery' ? 6 : -6;
+    if (doneToday.length) s += ty === 'recovery' ? 8 : -8;
+    if (daysSince === 1 && yesterday && ty === yesterday.type) s -= 3; // 같은 종류 연속은 피함
+    if (daysSince === 1 && yesterday?.type === 'strength' && ty !== 'strength') s += 1;
+    if (hardRecent.length && !t.light) s -= 1;
+    return s;
+  };
+  const ranked = pool.map((t) => ({ t, s: score(t) })).sort((a, b) => b.s - a.s);
+  const best = ranked.find((x) => applyAvoid(x.t, p.avoidTags).items.length > 0)?.t;
+  if (!best) return { ok: false, missing: ['가진 장비·경험에 맞는 운동 구성'], notes };
+  const pick = planFor(best, p.avoidTags, minutes);
+
+  // 이유(입력별 근거)
+  if (doneToday.length) reasons.push(`오늘 이미 '${doneToday[0].name}'을(를) 마쳤어요. 더 하기보다 가볍게 풀어 주는 쪽을 골랐어요.`);
+  if (low) reasons.push(`오늘 컨디션(${lowBits.join(', ')})을 고려해 강도가 낮은 운동을 골랐어요.`);
+  else if (c) reasons.push(`오늘 컨디션 기록(피로 ${c.fatigue ?? '-'}/5, 수면 ${c.sleepHours ?? '-'}시간)에 무리가 없어 보통 강도로 골랐어요.`);
+  if (yesterday && daysSince === 1) reasons.push(`어제 '${yesterday.name}'(${TYPE_LABEL[yesterday.type]})을 했어요.${pick.type !== yesterday.type ? ' 같은 종류가 이어지지 않게 바꿨어요.' : ''}`);
+  else if (yesterday) reasons.push(`마지막 운동은 ${daysSince}일 전 '${yesterday.name}'이에요.`);
+  else reasons.push('최근 7일 완료 기록이 없어 부담 없는 구성부터 골랐어요.');
+  if (hardRecent.length) reasons.push(`최근 체감 난이도 ${hardRecent[0].rpe}/10인 날이 있어 강도를 올리지 않았어요.`);
+  if (best.goals.includes(goal)) reasons.push(`목표 '${GOAL_LABEL[goal]}'에 맞는 종류예요.`);
+  reasons.push(`운동 경험 '${EXP_LABEL[exp]}'와 ${best.equipment.length ? `가진 장비(${best.equipment.map((e) => EQUIP_LABEL[e]).join(', ')})` : '장비 없이'}에 맞췄어요.`);
+  reasons.push(pick.shortened ? `가능한 시간 ${minutes}분에 맞게 세트를 줄였어요.` : `가능한 시간 ${minutes}분 안에 끝나요.`);
+
+  // 더 가벼운 대안: 고른 것이 가볍지 않으면 가벼운 템플릿, 가벼우면 같은 것을 절반으로
+  let lighter: NowPlan & { reason: string };
+  if (!best.light) {
+    const lt = (severeSore || low ? TEMPLATES.filter((t) => t.id === 'stretch-recovery') : TEMPLATES.filter((t) => t.light && t.equipment.every((e) => have.has(e)))).find((t) => applyAvoid(t, p.avoidTags).items.length);
+    const lp = planFor(lt ?? best, p.avoidTags, Math.min(minutes, 15));
+    lighter = { ...lp, reason: '힘들게 느껴지면 이것만 해도 충분해요.' };
+  } else {
+    const items = shortenItems(pick.items);
+    lighter = { ...pick, items, estMinutes: estimateMinutes(items), name: `${pick.name}(짧게)`, reason: '시간이 없거나 더 피곤하면 절반만 해요.' };
+  }
+  return { ok: true, pick, reasons, lighter, notes, caution };
+}
