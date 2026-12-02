@@ -5,3 +5,4 @@ release/
 *.sqlite
 *.sqlite-journal
 *.duru-backup
+!tests/fixtures/*.sqlite

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import initSqlJs, { SqlJsStatic } from 'sql.js';
 import { DuruApi, ValidationError } from '../src/services/api';
-import { Store } from '../src/storage/db';
+import { SCHEMA_VERSION, Store } from '../src/storage/db';
 import { defaultFetch } from '../src/services/collector';
 import { runScan, ReminderSlot } from '../src/domain/reminders';
 import { kstDate, kstToEpoch } from '../src/domain/dates';
@@ -47,6 +47,14 @@ function openStore(): Store {
   const file = dbPath();
   let data: Uint8Array | null = null;
   if (fs.existsSync(file)) data = fs.readFileSync(file);
+  // 스키마를 올리기 전에 원본을 그대로 보관한다(업데이트 전 상태로 되돌릴 수 있게).
+  if (data) {
+    const info = Store.inspect(SQL, data);
+    if (info.ok && info.version < SCHEMA_VERSION) {
+      fs.mkdirSync(backupDir(), { recursive: true });
+      fs.writeFileSync(path.join(backupDir(), `pre-migrate-v${info.version}-${kstDate(Date.now())}.sqlite`), data);
+    }
+  }
   const store = Store.create(SQL, data, persist);
   persist(store.export());
   return store;

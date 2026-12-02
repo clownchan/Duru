@@ -26,6 +26,8 @@ export interface Meal {
   portion: string;
   tags: string[]; // 사용자가 확인한 태그만
   skipped: boolean; // 사용자가 명시적으로 '걸렀음'을 기록한 경우만 true
+  /** 영양 스냅샷(v2). 없으면 미확인. 이전 버전 기록은 모두 null. */
+  nutrition?: import('./nutrition').NutritionSnapshot | null;
 }
 
 /** 아주 명확한 이름만 태그를 '제안'한다. 확인 전에는 근거로 쓰지 않는다. 애매하면 제안하지 않는다. */

@@ -1,5 +1,7 @@
 // 앱 서비스 계층: UI가 IPC로 부르는 모든 동작. 저장(Store)·도메인 규칙·수집기를 묶는다.
 import { buildCalendar } from '../domain/calendar';
+import { importFoodFile } from '../domain/foodImport';
+import { ACTIVITY_SOURCE, dailyNutrition, estimateEnergy, Food, FORMULA_SOURCE, macroObservation, NutritionProfile, NutritionSnapshot, sumSnapshots, TARGET_ASSUMPTION, targetStatus } from '../domain/nutrition';
 import { anniversaryDateInYear, dday, nextAnniversary } from '../domain/anniversary';
 import { buildBriefing } from '../domain/briefing';
 import { addDays, DateStr, isValidDate, isValidTime, kstDate, weekday } from '../domain/dates';
@@ -16,6 +18,12 @@ const must = (cond: unknown, msg: string) => { if (!cond) throw new ValidationEr
 export interface ApiDeps {
   now: () => number;
   fetchText: FetchText;
+}
+
+function validateSnapshot(n: NutritionSnapshot) {
+  must(n.source === 'mfds' || n.source === 'manual', '영양 출처를 확인해 주세요.');
+  if (n.amount != null) must(Number.isFinite(n.amount) && n.amount > 0 && n.amount <= 10000, '먹은 양을 확인해 주세요.');
+  for (const k of ['kcal', 'carb', 'protein', 'fat'] as const) if (n[k] != null) must(Number.isFinite(n[k]!) && n[k]! >= 0 && n[k]! <= 50000, '영양값을 확인해 주세요.');
 }
 
 export class DuruApi {
@@ -235,12 +243,112 @@ export class DuruApi {
     must(isValidDate(m.date), '날짜를 확인해 주세요.');
     must(m.skipped || m.name?.trim(), '음식 이름을 입력해 주세요.');
     const id = m.id ?? newId('ml_');
-    this.store.saveMeal({ ...m, id, name: m.skipped ? (m.name?.trim() || '거름') : m.name.trim(), portion: m.portion ?? '', tags: m.skipped ? [] : m.tags ?? [] });
+    if (m.nutrition) validateSnapshot(m.nutrition);
+    // 영양값을 따로 보내지 않은 수정은 기존 스냅샷을 지킨다(이름·태그만 고칠 때)
+    const nutrition = m.skipped ? null : m.nutrition !== undefined ? m.nutrition : (m.id ? this.store.listMeals(m.date, m.date).find((x) => x.id === m.id)?.nutrition ?? null : null);
+    this.store.saveMeal({ ...m, nutrition, id, name: m.skipped ? (m.name?.trim() || '거름') : m.name.trim(), portion: m.portion ?? '', tags: m.skipped ? [] : m.tags ?? [] });
     return id;
   }
   'meals.delete'(id: string) { this.store.deleteMeal(id); }
   'meals.suggestTags'(name: string) { return suggestTags(name); }
   'meals.feedback'() { return weeklyFeedback(this.store.listMeals(addDays(this.today(), -6), this.today()), this.today()); }
+
+  // ---------- 식단 (v2) ----------
+  'foods.status'() {
+    const s = this.store.getSettings();
+    return { officialCount: this.store.countFoods('mfds'), manualCount: this.store.countFoods('manual'), foodDb: s.foodDb };
+  }
+  /** 공식 파일 가져오기(파일 내용은 메인 프로세스가 읽어 넘긴다) */
+  'foods.import'(text: string, fileName: string, encoding = 'utf-8') {
+    const r = importFoodFile(text, fileName);
+    must(!r.missingRequired.length, `필수 열을 찾지 못했어요: ${r.missingRequired.join(', ')}. 식약처 식품영양성분 표준데이터(CSV/JSON)인지 확인해 주세요.`);
+    must(r.foods.length > 0, '가져올 식품이 없어요.');
+    this.store.replaceFoods('mfds', r.foods);
+    const dates = r.foods.map((f) => f.dataDate).filter(Boolean).sort();
+    this.store.updateSettings({ foodDb: { fileName, importedAt: this.deps.now(), count: r.foods.length, dataDate: dates[dates.length - 1] ?? '', encoding } });
+    return { count: r.foods.length, skipped: r.skipped, columns: r.columns };
+  }
+  'foods.search'(q: string) {
+    const favs = new Set(this.store.listFavoriteFoods().map((f) => f.key));
+    return this.store.searchFoods(q).map((f) => ({ ...f, favorite: favs.has(f.key) }));
+  }
+  'foods.get'(key: string) { return this.store.getFood(key); }
+  'foods.lists'() {
+    const fav = this.store.listFavoriteFoods();
+    const keys = new Set(fav.map((f) => f.key));
+    return { favorites: fav.map((f) => ({ ...f, favorite: true })), recent: this.store.recentFoods().map((f) => ({ ...f, favorite: keys.has(f.key) })) };
+  }
+  'foods.setFavorite'(key: string, on: boolean) { must(this.store.getFood(key), '식품을 찾을 수 없어요.'); this.store.setFoodFavorite(key, on); }
+  /** 직접 입력(제품 라벨 등). 비운 값은 미확인으로 저장한다. */
+  'foods.saveManual'(f: { key?: string; name: string; maker?: string; basisAmount: number; basisUnit: 'g' | 'ml'; servingAmount?: number | null; kcal: number | null; carb: number | null; protein: number | null; fat: number | null; note?: string }) {
+    must(f.name?.trim(), '식품 이름을 입력해 주세요.');
+    must(Number.isFinite(f.basisAmount) && f.basisAmount > 0 && f.basisAmount <= 5000, '기준량(g 또는 ml)을 입력해 주세요.');
+    for (const v of [f.kcal, f.carb, f.protein, f.fat]) if (v != null) must(Number.isFinite(v) && v >= 0 && v <= 10000, '영양값을 확인해 주세요.');
+    if (f.servingAmount != null) must(f.servingAmount > 0 && f.servingAmount <= 5000, '1회 양을 확인해 주세요.');
+    const code = f.key?.startsWith('manual:') ? f.key.slice(7) : newId('mf_');
+    const food: Food = {
+      key: `manual:${code}`, dataset: 'manual', code, name: f.name.trim(), maker: f.maker?.trim() ?? '', category: '직접 입력',
+      basisLabel: `${f.basisAmount}${f.basisUnit}`, basisAmount: f.basisAmount, basisUnit: f.basisUnit,
+      servingLabel: f.servingAmount ? `${f.servingAmount}${f.basisUnit}` : '', servingAmount: f.servingAmount ?? null,
+      kcal: f.kcal, carb: f.carb, protein: f.protein, fat: f.fat, sugar: null, sodium: null,
+      sourceName: f.note?.trim() ? `직접 입력(${f.note.trim()})` : '직접 입력', dataDate: kstDate(this.deps.now()),
+    };
+    this.store.saveFood(food);
+    return food;
+  }
+  'foods.deleteManual'(key: string) { must(key.startsWith('manual:'), '직접 입력한 식품만 지울 수 있어요.'); this.store.deleteFood(key); }
+
+  private latestWeight(): { date: string; kg: number } | null {
+    const ws = this.store.listWeights('0000-01-01', this.today());
+    return ws.length ? ws[ws.length - 1] : null;
+  }
+  'diet.energy'() {
+    const s = this.store.getSettings();
+    const w = this.latestWeight();
+    const nutrition = { ...s.nutrition, heightCm: s.nutrition.heightCm ?? s.profile.heightCm };
+    const est = estimateEnergy(nutrition, w?.kg ?? null, this.today());
+    const t = s.calorieTarget;
+    // 확정된 자동 목표가 지금 추정과 다르면 알려만 준다(자동으로 바꾸지 않음)
+    const stale = !!(t && t.kind === 'auto' && est.target && (Math.abs(est.target.min - t.min) >= 50 || Math.abs(est.target.max - t.max) >= 50));
+    return { profile: nutrition, weight: w, estimate: est, target: t, stale, sources: { formula: FORMULA_SOURCE, activity: ACTIVITY_SOURCE, target: TARGET_ASSUMPTION } };
+  }
+  'diet.setProfile'(p: Partial<NutritionProfile>) {
+    const s = this.store.getSettings();
+    const n = { ...s.nutrition, ...p };
+    const y = Number(this.today().slice(0, 4));
+    if (n.birthYear != null) must(Number.isInteger(n.birthYear) && n.birthYear >= y - 110 && n.birthYear <= y, '출생 연도를 확인해 주세요.');
+    if (n.heightCm != null) must(n.heightCm >= 100 && n.heightCm <= 250, '키는 100~250cm 사이로 입력해 주세요.');
+    if (n.goalWeightKg != null) must(n.goalWeightKg >= 20 && n.goalWeightKg <= 300, '목표 체중을 확인해 주세요.');
+    const patch: Partial<AppSettings> = { nutrition: n };
+    if (n.heightCm != null && n.heightCm !== s.profile.heightCm) patch.profile = { ...s.profile, heightCm: n.heightCm };
+    return this.store.updateSettings(patch).nutrition;
+  }
+  /** 목표 확정: auto = 지금 추정 범위를 그대로 고정, user = 직접 입력 */
+  'diet.setTarget'(t: { kind: 'auto' } | { kind: 'user'; min: number; max: number; note?: string } | null) {
+    if (t == null) return this.store.updateSettings({ calorieTarget: null }).calorieTarget;
+    if (t.kind === 'auto') {
+      const e = this['diet.energy']().estimate;
+      must(e.target, e.hold ?? `먼저 ${e.missing.join(', ')}을(를) 입력해 주세요.`);
+      return this.store.updateSettings({ calorieTarget: { kind: 'auto', min: e.target!.min, max: e.target!.max, setAt: this.deps.now(), basisWeightKg: e.basisWeightKg, note: '' } }).calorieTarget;
+    }
+    must(Number.isFinite(t.min) && Number.isFinite(t.max) && t.min >= 500 && t.max <= 6000 && t.min <= t.max, '목표 범위를 확인해 주세요(500~6000kcal, 최소 ≤ 최대).');
+    return this.store.updateSettings({ calorieTarget: { kind: 'user', min: Math.round(t.min), max: Math.round(t.max), setAt: this.deps.now(), basisWeightKg: null, note: t.note ?? '' } }).calorieTarget;
+  }
+  'diet.day'(date: DateStr) {
+    must(isValidDate(date), '날짜를 확인해 주세요.');
+    const meals = this.store.listMeals(date, date);
+    const eaten = meals.filter((m) => !m.skipped);
+    const sum = sumSnapshots(eaten.map((m) => m.nutrition ?? null));
+    const t = this.store.getSettings().calorieTarget;
+    const unknownItems = eaten.filter((m) => !m.nutrition || m.nutrition.kcal == null).length;
+    return { date, meals, sum, unknownItems, target: t, status: t && eaten.length ? targetStatus(sum.totals.kcal, t) : null };
+  }
+  'diet.week'(end?: DateStr) {
+    const e = end ?? this.today();
+    const from = addDays(e, -6);
+    const days = dailyNutrition(this.store.listMeals(from, e).map((m) => ({ date: m.date, skipped: m.skipped, nutrition: m.nutrition ?? null })), from, e);
+    return { from, to: e, days, observation: macroObservation(days), target: this.store.getSettings().calorieTarget };
+  }
   'mealPlans.save'(p: { id?: string; date: DateStr; slot: MealSlot; name: string; portion?: string }) {
     must(isValidDate(p.date) && p.name?.trim(), '날짜와 메뉴를 입력해 주세요.');
     const id = p.id ?? newId('mp_');

@@ -7,9 +7,11 @@ import type { DeliveryStatus, DndSetting, ReminderSlot, CustomReminder } from '.
 import type { Checkin, ExerciseItem, Profile, Routine, WorkoutDay, DayStatus } from '../domain/workout';
 import type { Meal, MealSlot } from '../domain/meals';
 import type { Game, GameItem, GameSource, SourceStatus, SourceType, Category } from '../domain/games';
+import { CalorieTarget, EMPTY_NUTRITION_PROFILE, Food, NutritionProfile, NutritionSnapshot } from '../domain/nutrition';
+import { searchKey } from '../domain/foodImport';
 import { SEED_GAMES } from './seed';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -54,6 +56,29 @@ const MIGRATIONS: Record<number, string> = {
   CREATE UNIQUE INDEX game_items_ext ON game_items(source_id, ext_id) WHERE source_id IS NOT NULL AND ext_id IS NOT NULL;
   CREATE UNIQUE INDEX game_items_url ON game_items(norm_url) WHERE norm_url IS NOT NULL;
   `,
+  // v2 (0.2.0): 식단 영양 스냅샷·식품 색인, 공지 본문·AI 요약 캐시, 오늘만 하는 운동.
+  // 기존 식사 기록의 nutrition은 NULL(미확인)로 남는다. 0으로 채우지 않는다.
+  2: `
+  ALTER TABLE meals ADD COLUMN nutrition TEXT;
+  CREATE TABLE foods (
+    key TEXT PRIMARY KEY, dataset TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL, maker TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '',
+    basis_label TEXT NOT NULL DEFAULT '', basis_amount REAL, basis_unit TEXT, serving_label TEXT NOT NULL DEFAULT '', serving_amount REAL,
+    kcal REAL, carb REAL, protein REAL, fat REAL, sugar REAL, sodium REAL, source_name TEXT NOT NULL DEFAULT '', data_date TEXT NOT NULL DEFAULT '',
+    search TEXT NOT NULL, created_at INTEGER NOT NULL
+  );
+  CREATE INDEX foods_dataset ON foods(dataset);
+  CREATE TABLE food_favorites (food_key TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
+  ALTER TABLE game_items ADD COLUMN body TEXT;
+  CREATE TABLE ai_summaries (
+    item_id TEXT NOT NULL, content_hash TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, summary TEXT NOT NULL,
+    deadline_at INTEGER, deadline_text TEXT, created_at INTEGER NOT NULL, PRIMARY KEY (item_id, content_hash)
+  );
+  CREATE TABLE workout_sessions (
+    id TEXT PRIMARY KEY, date TEXT NOT NULL, name TEXT NOT NULL, items TEXT NOT NULL, source TEXT NOT NULL, reasons TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'planned', rpe INTEGER, created_at INTEGER NOT NULL
+  );
+  CREATE INDEX workout_sessions_date ON workout_sessions(date);
+  `,
 };
 
 export interface AppSettings {
@@ -68,6 +93,14 @@ export interface AppSettings {
   lastScanAt: number;
   lastGameRefreshAt: number;
   profile: Profile;
+  /** v2: 에너지 추정용 프로필 */
+  nutrition: NutritionProfile;
+  /** v2: 사용자가 확정한 하루 섭취 목표. 체중이 바뀌어도 자동으로 바뀌지 않는다. */
+  calorieTarget: CalorieTarget | null;
+  /** v2: 가져온 식품 DB 정보 */
+  foodDb: { fileName: string; importedAt: number; count: number; dataDate: string; encoding: string } | null;
+  /** v2: 공지 AI 요약 (기본 꺼짐) */
+  ai: { enabled: boolean; provider: 'anthropic'; model: string; consentAt: number | null };
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -82,6 +115,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lastScanAt: 0,
   lastGameRefreshAt: 0,
   profile: { heightCm: null, goal: null, experience: null, availableDays: [], minutesPerSession: null, equipment: [], avoidTags: [] },
+  nutrition: EMPTY_NUTRITION_PROFILE,
+  calorieTarget: null,
+  foodDb: null,
+  ai: { enabled: false, provider: 'anthropic', model: 'claude-opus-5-5', consentAt: null },
 };
 
 type Row = Record<string, any>;
@@ -205,6 +242,8 @@ export class Store {
     for (const r of rows) s[r.key] = P(r.value, s[r.key]);
     s.profile = { ...DEFAULT_SETTINGS.profile, ...s.profile };
     s.dnd = { ...DEFAULT_SETTINGS.dnd, ...s.dnd };
+    s.nutrition = { ...DEFAULT_SETTINGS.nutrition, ...s.nutrition };
+    s.ai = { ...DEFAULT_SETTINGS.ai, ...s.ai };
     return s;
   }
 
@@ -380,12 +419,13 @@ export class Store {
   listMeals(from: string, to: string): Meal[] {
     return this.all('SELECT * FROM meals WHERE date BETWEEN ? AND ? ORDER BY date, slot, created_at', [from, to]).map((r) => ({
       id: r.id, date: r.date, slot: r.slot as MealSlot, name: r.name, portion: r.portion, tags: P(r.tags, []), skipped: !!r.skipped,
+      nutrition: P<NutritionSnapshot | null>(r.nutrition, null),
     }));
   }
   saveMeal(m: Meal) {
     this.tx(() => {
       const prev = this.one('SELECT created_at FROM meals WHERE id=?', [m.id]);
-      this.run('INSERT OR REPLACE INTO meals(id,date,slot,name,portion,tags,skipped,created_at) VALUES (?,?,?,?,?,?,?,?)', [m.id, m.date, m.slot, m.name, m.portion, J(m.tags), m.skipped ? 1 : 0, prev?.created_at ?? Date.now()]);
+      this.run('INSERT OR REPLACE INTO meals(id,date,slot,name,portion,tags,skipped,created_at,nutrition) VALUES (?,?,?,?,?,?,?,?,?)', [m.id, m.date, m.slot, m.name, m.portion, J(m.tags), m.skipped ? 1 : 0, prev?.created_at ?? Date.now(), m.nutrition ? J(m.nutrition) : null]);
     });
   }
   deleteMeal(id: string) {
@@ -497,4 +537,84 @@ export class Store {
   deleteGameItem(id: string) {
     this.tx(() => this.run('DELETE FROM game_items WHERE id=?', [id]));
   }
+  // ---------- 식품 색인 (v2) ----------
+  private mapFood(r: Row): Food {
+    return {
+      key: r.key, dataset: r.dataset, code: r.code, name: r.name, maker: r.maker, category: r.category, basisLabel: r.basis_label,
+      basisAmount: r.basis_amount ?? null, basisUnit: r.basis_unit ?? null, servingLabel: r.serving_label, servingAmount: r.serving_amount ?? null,
+      kcal: r.kcal ?? null, carb: r.carb ?? null, protein: r.protein ?? null, fat: r.fat ?? null, sugar: r.sugar ?? null, sodium: r.sodium ?? null,
+      sourceName: r.source_name, dataDate: r.data_date,
+    };
+  }
+  /** 공식 파일을 다시 가져오면 그 데이터셋만 통째로 바꾼다(직접 입력한 식품은 그대로). */
+  replaceFoods(dataset: 'mfds', foods: Food[]) {
+    this.tx(() => {
+      this.run('DELETE FROM foods WHERE dataset=?', [dataset]);
+      const st = this.db.prepare(`INSERT OR REPLACE INTO foods(key,dataset,code,name,maker,category,basis_label,basis_amount,basis_unit,serving_label,serving_amount,kcal,carb,protein,fat,sugar,sodium,source_name,data_date,search,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      const now = Date.now();
+      try {
+        for (const f of foods) st.run(this.foodRow(f, now));
+      } finally { st.free(); }
+    });
+  }
+  private foodRow(f: Food, now: number) {
+    return [f.key, f.dataset, f.code, f.name, f.maker, f.category, f.basisLabel, f.basisAmount, f.basisUnit, f.servingLabel, f.servingAmount, f.kcal, f.carb, f.protein, f.fat, f.sugar, f.sodium, f.sourceName, f.dataDate, searchKey(`${f.name} ${f.maker}`), now];
+  }
+  saveFood(f: Food) {
+    this.tx(() => this.run(`INSERT OR REPLACE INTO foods(key,dataset,code,name,maker,category,basis_label,basis_amount,basis_unit,serving_label,serving_amount,kcal,carb,protein,fat,sugar,sodium,source_name,data_date,search,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, this.foodRow(f, Date.now())));
+  }
+  deleteFood(key: string) { this.tx(() => { this.run('DELETE FROM foods WHERE key=?', [key]); this.run('DELETE FROM food_favorites WHERE food_key=?', [key]); }); }
+  getFood(key: string): Food | null { const r = this.one('SELECT * FROM foods WHERE key=?', [key]); return r ? this.mapFood(r) : null; }
+  countFoods(dataset?: string): number { return Number(this.one(dataset ? 'SELECT COUNT(*) n FROM foods WHERE dataset=?' : 'SELECT COUNT(*) n FROM foods', dataset ? [dataset] : [])?.n ?? 0); }
+  /** 이름 검색: 앞부분 일치 → 짧은 이름 순 */
+  searchFoods(q: string, limit = 30): Food[] {
+    const k = searchKey(q);
+    if (!k) return [];
+    const like = `%${k.replace(/[%_]/g, '')}%`;
+    return this.all(`SELECT * FROM foods WHERE search LIKE ? ORDER BY CASE WHEN search LIKE ? THEN 0 ELSE 1 END, dataset='manual' DESC, length(name), name LIMIT ?`, [like, `${k}%`, limit]).map((r) => this.mapFood(r));
+  }
+  listFavoriteFoods(): Food[] {
+    return this.all('SELECT f.* FROM food_favorites v JOIN foods f ON f.key=v.food_key ORDER BY v.created_at DESC').map((r) => this.mapFood(r));
+  }
+  setFoodFavorite(key: string, on: boolean) {
+    this.tx(() => on ? this.run('INSERT OR IGNORE INTO food_favorites(food_key, created_at) VALUES (?,?)', [key, Date.now()]) : this.run('DELETE FROM food_favorites WHERE food_key=?', [key]));
+  }
+  /** 최근 기록한 식품(스냅샷의 foodKey 기준, 아직 색인에 남아 있는 것만) */
+  recentFoods(limit = 12): Food[] {
+    const rows = this.all(`SELECT nutrition FROM meals WHERE nutrition IS NOT NULL ORDER BY date DESC, created_at DESC LIMIT 200`);
+    const keys: string[] = [];
+    for (const r of rows) { const k = P<NutritionSnapshot | null>(r.nutrition, null)?.foodKey; if (k && !keys.includes(k)) keys.push(k); if (keys.length >= limit) break; }
+    return keys.map((k) => this.getFood(k)).filter((f): f is Food => !!f);
+  }
+
+  // ---------- 오늘만 하는 운동 (v2) ----------
+  listSessions(from: string, to: string): { id: string; date: string; name: string; items: ExerciseItem[]; source: string; reasons: string[]; status: DayStatus; rpe: number | null }[] {
+    return this.all('SELECT * FROM workout_sessions WHERE date BETWEEN ? AND ? ORDER BY date, created_at', [from, to]).map((r) => ({ id: r.id, date: r.date, name: r.name, items: P(r.items, []), source: r.source, reasons: P(r.reasons, []), status: r.status, rpe: r.rpe ?? null }));
+  }
+  saveSession(x: { id: string; date: string; name: string; items: ExerciseItem[]; source: string; reasons: string[]; status: DayStatus; rpe: number | null }) {
+    this.tx(() => {
+      const prev = this.one('SELECT created_at FROM workout_sessions WHERE id=?', [x.id]);
+      this.run('INSERT OR REPLACE INTO workout_sessions(id,date,name,items,source,reasons,status,rpe,created_at) VALUES (?,?,?,?,?,?,?,?,?)', [x.id, x.date, x.name, J(x.items), x.source, J(x.reasons), x.status, x.rpe, prev?.created_at ?? Date.now()]);
+    });
+  }
+  deleteSession(id: string) { this.tx(() => this.run('DELETE FROM workout_sessions WHERE id=?', [id])); }
+
+  // ---------- 공지 본문·AI 요약 캐시 (v2) ----------
+  setItemBody(id: string, body: string | null) { this.tx(() => this.run('UPDATE game_items SET body=? WHERE id=?', [body, id])); }
+  getItemBody(id: string): string | null { return (this.one('SELECT body FROM game_items WHERE id=?', [id])?.body as string | null) ?? null; }
+  getSummary(itemId: string, hash: string): { summary: string; deadlineAt: number | null; deadlineText: string | null; provider: string; model: string; createdAt: number } | null {
+    const r = this.one('SELECT * FROM ai_summaries WHERE item_id=? AND content_hash=?', [itemId, hash]);
+    return r ? { summary: r.summary, deadlineAt: r.deadline_at ?? null, deadlineText: r.deadline_text ?? null, provider: r.provider, model: r.model, createdAt: r.created_at } : null;
+  }
+  latestSummaries(): Map<string, { hash: string; summary: string; deadlineAt: number | null; deadlineText: string | null; model: string }> {
+    const m = new Map();
+    for (const r of this.all('SELECT * FROM ai_summaries ORDER BY created_at')) m.set(r.item_id, { hash: r.content_hash, summary: r.summary, deadlineAt: r.deadline_at ?? null, deadlineText: r.deadline_text ?? null, model: r.model });
+    return m;
+  }
+  saveSummary(x: { itemId: string; hash: string; provider: string; model: string; summary: string; deadlineAt: number | null; deadlineText: string | null }) {
+    this.tx(() => this.run('INSERT OR REPLACE INTO ai_summaries(item_id,content_hash,provider,model,summary,deadline_at,deadline_text,created_at) VALUES (?,?,?,?,?,?,?,?)', [x.itemId, x.hash, x.provider, x.model, x.summary, x.deadlineAt, x.deadlineText, Date.now()]));
+  }
+
 }
