@@ -1,11 +1,13 @@
 // Electron 메인 프로세스: 창·트레이·알림·예약 스캔·게임 자동 갱신·백업.
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import initSqlJs, { SqlJsStatic } from 'sql.js';
 import { DuruApi, ValidationError } from '../src/services/api';
 import { SCHEMA_VERSION, Store } from '../src/storage/db';
 import { decodeKorean } from '../src/domain/foodImport';
+import { AiError, Summarizer, testSummarizer } from '../src/services/ai';
+import { ANTHROPIC_MODELS, anthropicSummarizer } from '../src/services/anthropic';
 import { defaultFetch } from '../src/services/collector';
 import { runScan, ReminderSlot } from '../src/domain/reminders';
 import { kstDate, kstToEpoch } from '../src/domain/dates';
@@ -187,11 +189,34 @@ function tick() {
   if (changed) notifyChanged();
 }
 
+// ---------- AI 키: OS 보안 저장소(Windows DPAPI)로 암호화해 파일에 둔다. 평문·로그에 남기지 않는다. ----------
+const aiKeyPath = () => path.join(dataDir(), 'ai-key.bin');
+function readAiKey(): string | null {
+  try {
+    if (!fs.existsSync(aiKeyPath()) || !safeStorage.isEncryptionAvailable()) return null;
+    return safeStorage.decryptString(fs.readFileSync(aiKeyPath()));
+  } catch { return null; }
+}
+let summarizerCache: { key: string; model: string; s: Summarizer } | null = null;
+// 화면 검증 전용: DURU_TEST_AI=1이면 실제 호출 없이 정해진 '테스트 응답'을 돌려준다(배포본에는 이 변수가 없다).
+const TEST_AI = process.env.DURU_TEST_AI === '1'
+  ? testSummarizer((n) => ({ summary: `[테스트 응답] ${n.title.slice(0, 40)} 공지예요.`, deadline_quote: (n.body.match(/\d{4}\/\d{2}\/\d{2} \d{2}:\d{2} ~ \d{4}\/\d{2}\/\d{2} \d{2}:\d{2} \(UTC[+-]\d+\)/) ?? [''])[0] }), 'test-response')
+  : null;
+function currentSummarizer(): Summarizer | null {
+  if (TEST_AI) return TEST_AI;
+  const key = readAiKey();
+  if (!key) return null;
+  const model = api.store.getSettings().ai.model;
+  if (!summarizerCache || summarizerCache.key !== key || summarizerCache.model !== model) summarizerCache = { key, model, s: anthropicSummarizer(key, model) };
+  return summarizerCache.s;
+}
+
 async function refreshGames(manual: boolean) {
   if (refreshing) return;
   refreshing = true;
   try {
     await api['games.refresh']();
+    await api['ai.summarizePending']().catch(() => undefined); // 켜져 있고 키가 있을 때만 동작
   } catch (e) {
     console.error('game refresh failed', e);
     if (!manual) api.store.updateSettings({ lastGameRefreshAt: Date.now() }); // 실패해도 하루 한 번만 재시도
@@ -236,6 +261,28 @@ const MAIN_ONLY: Record<string, (...a: any[]) => any> = {
     const { text, encoding } = decodeKorean(fs.readFileSync(file));
     return api['foods.import'](text, path.basename(file), encoding);
   },
+  'ai.setKey': (key: string) => {
+    const k = String(key ?? '').trim();
+    if (k.length < 20 || /\s/.test(k)) throw new ValidationError('API 키 형식을 확인해 주세요.');
+    if (!safeStorage.isEncryptionAvailable()) throw new ValidationError('이 PC에서 OS 보안 저장소를 쓸 수 없어 키를 저장하지 않았어요.');
+    fs.mkdirSync(dataDir(), { recursive: true });
+    writeAtomic(aiKeyPath(), safeStorage.encryptString(k));
+    summarizerCache = null;
+    return true;
+  },
+  'ai.clearKey': () => { fs.rmSync(aiKeyPath(), { force: true }); summarizerCache = null; return true; },
+  'ai.models': () => ANTHROPIC_MODELS,
+  /** 키 확인: 앱에 들어 있는 고정 예시 공지(개인 데이터 없음)로 실제 요청을 한 번 보낸다. */
+  'ai.testKey': async () => {
+    const sm = currentSummarizer();
+    if (!sm) throw new ValidationError('저장된 키가 없어요.');
+    try {
+      const raw = await sm.summarize({ game: '예시 게임', title: '연결 확인용 예시 공지', publishedDate: '2026-12-01', body: '점검 안내: 12월 10일 오전 점검이 있습니다. 점검 중에는 접속할 수 없습니다. 보상으로 재화 100개를 지급합니다.' });
+      return { ok: true, model: sm.model, sample: String(raw.summary ?? '').slice(0, 160) };
+    } catch (e) {
+      throw new ValidationError(e instanceof AiError ? e.message : '연결 확인에 실패했어요.');
+    }
+  },
   'backup.export': async () => {
     const r = await dialog.showSaveDialog(win!, { title: '백업 저장', defaultPath: `duru-backup-${kstDate(Date.now())}.sqlite`, filters: [{ name: 'Duru 백업', extensions: ['sqlite'] }] });
     if (r.canceled || !r.filePath) return null;
@@ -266,7 +313,7 @@ function restoreFrom(file: string) {
 }
 
 /** 읽기 전용 호출은 변경 알림을 보내지 않는다(화면 재조회 루프 방지). */
-const READ_ONLY = /(\.(get|list|lists|range|items|feedback|recommend|suggestTags|parseTimes|info|character|log|today|search|status|energy|day|week|now|aiStatus))$/;
+const READ_ONLY = /(\.(get|list|lists|models|range|items|feedback|recommend|suggestTags|parseTimes|info|character|log|today|search|status|energy|day|week|now|aiStatus))$/;
 
 function setupIpc() {
   ipcMain.handle('duru:call', async (_e, method: string, args: unknown[]) => {
@@ -297,7 +344,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     SQL = await initSqlJs({ locateFile: () => wasmPath });
     const store = openStore();
-    api = new DuruApi(store, { now: () => Date.now(), fetchText: defaultFetch() });
+    api = new DuruApi(store, { now: () => Date.now(), fetchText: defaultFetch(), summarizer: currentSummarizer, hasAiKey: () => TEST_AI != null || readAiKey() != null });
     setupIpc();
     createWindow();
     createTray();

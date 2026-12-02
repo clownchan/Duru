@@ -1,7 +1,7 @@
 // 게임 소식 정규화·시각 파싱·정렬·중복 제거. 네트워크와 저장은 다루지 않는다.
 import { KST_OFFSET_MS } from './dates';
 
-export type SourceType = 'rss' | 'html-er' | 'link';
+export type SourceType = 'rss' | 'html-er' | 'hoyo-json' | 'link';
 export type SourceStatus = 'ok' | 'empty' | 'preparing' | 'network' | 'blocked' | 'parse' | 'link' | 'never';
 export type Category = 'event' | 'update' | 'broadcast' | 'other';
 
@@ -46,6 +46,8 @@ export interface ParsedItem {
   title: string;
   excerpt: string;
   publishedAt: number | null;
+  /** 공지 본문 텍스트(공개 원문). AI 요약 입력과 원문 버전 비교에만 쓴다. */
+  body?: string | null;
 }
 
 export interface GameItem {
@@ -64,6 +66,7 @@ export interface GameItem {
   timeText: string | null; // 원문에서 발견했지만 확정하지 못한 시각 표현
   manual: boolean;
   fetchedAt: number;
+  body?: string | null;
 }
 
 // ---------- URL ----------
@@ -258,6 +261,7 @@ export function normalizeItem(p: ParsedItem, src: { id: string; gameId: string; 
     timeText: times.confidence === 'explicit' ? null : times.timeText,
     manual: false,
     fetchedAt: now,
+    body: p.body ? p.body.slice(0, 20000) : null,
   };
 }
 

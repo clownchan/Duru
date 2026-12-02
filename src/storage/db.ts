@@ -9,7 +9,7 @@ import type { Meal, MealSlot } from '../domain/meals';
 import type { Game, GameItem, GameSource, SourceStatus, SourceType, Category } from '../domain/games';
 import { CalorieTarget, EMPTY_NUTRITION_PROFILE, Food, NutritionProfile, NutritionSnapshot } from '../domain/nutrition';
 import { searchKey } from '../domain/foodImport';
-import { SEED_GAMES } from './seed';
+import { SEED_GAMES, SEED_V2_UPDATES } from './seed';
 
 export const SCHEMA_VERSION = 2;
 
@@ -180,6 +180,7 @@ export class Store {
         this.db.exec(MIGRATIONS[v]);
         this.db.run(`INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)`, [String(v)]);
         if (v === 1) this.seed();
+        if (v === 2) this.seedV2();
       }
     });
   }
@@ -191,6 +192,21 @@ export class Store {
         this.db.run(`INSERT INTO game_sources(id,game_id,type,url,enabled,note,last_status) VALUES (?,?,?,?,1,?,?)`, [s.id, g.id, s.type, s.url, s.note, s.type === 'link' ? 'link' : 'never']);
       }
     });
+  }
+
+  /** v2: 공식 공지 목록 보강. 사용자가 바꾼 주소는 건드리지 않는다. */
+  private seedV2() {
+    for (const u of SEED_V2_UPDATES) {
+      if (u.kind === 'source-add') {
+        if (this.one('SELECT 1 FROM games WHERE id=?', [u.gameId])) {
+          this.db.run(`INSERT OR IGNORE INTO game_sources(id,game_id,type,url,enabled,note,last_status) VALUES (?,?,?,?,1,?,?)`, [u.id, u.gameId, u.type, u.url, u.note, 'never']);
+        }
+      } else if (u.kind === 'source-url') {
+        this.db.run(`UPDATE game_sources SET url=?, note=? WHERE id=? AND url=?`, [u.url, u.note, u.id, u.oldUrl]);
+      } else {
+        this.db.run(`UPDATE games SET official_url=? WHERE id=? AND official_url=?`, [u.url, u.id, u.oldUrl]);
+      }
+    }
   }
 
   export(): Uint8Array {
@@ -504,6 +520,7 @@ export class Store {
     return {
       id: r.id, sourceId: r.source_id ?? null, gameId: r.game_id, extId: r.ext_id ?? null, normUrl: r.norm_url ?? null, url: r.url ?? null, title: r.title, summary: r.summary,
       category: r.category as Category, publishedAt: r.published_at ?? null, startsAt: r.starts_at ?? null, endsAt: r.ends_at ?? null, timeText: r.time_text ?? null, manual: !!r.manual, fetchedAt: r.fetched_at,
+      body: r.body ?? null,
     };
   }
   listGameItems(limit = 300): GameItem[] {
@@ -518,11 +535,17 @@ export class Store {
     return this.tx(() => {
       let n = 0;
       for (const i of items) {
-        if (i.normUrl && this.one('SELECT 1 FROM game_items WHERE norm_url=?', [i.normUrl])) continue;
+        const existing = (i.normUrl ? this.one('SELECT id, body FROM game_items WHERE norm_url=?', [i.normUrl]) : null)
+          ?? (i.sourceId && i.extId ? this.one('SELECT id, body FROM game_items WHERE source_id=? AND ext_id=?', [i.sourceId, i.extId]) : null);
+        if (existing) {
+          // 같은 글: 새 항목으로 넣지 않고, 본문이 바뀌었으면 본문만 갱신(요약은 원문 버전별로 다시 만든다)
+          if (i.body && i.body !== existing.body) this.run('UPDATE game_items SET body=?, title=? WHERE id=?', [i.body, i.title, existing.id]);
+          continue;
+        }
         n += this.run(
-          `INSERT OR IGNORE INTO game_items(id,source_id,game_id,ext_id,norm_url,url,title,summary,category,published_at,starts_at,ends_at,time_text,manual,fetched_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-          [i.id, i.sourceId, i.gameId, i.extId, i.normUrl, i.url, i.title, i.summary, i.category, i.publishedAt, i.startsAt, i.endsAt, i.timeText, i.manual ? 1 : 0, i.fetchedAt],
+          `INSERT OR IGNORE INTO game_items(id,source_id,game_id,ext_id,norm_url,url,title,summary,category,published_at,starts_at,ends_at,time_text,manual,fetched_at,body)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [i.id, i.sourceId, i.gameId, i.extId, i.normUrl, i.url, i.title, i.summary, i.category, i.publishedAt, i.startsAt, i.endsAt, i.timeText, i.manual ? 1 : 0, i.fetchedAt, i.body ?? null],
         );
       }
       return n;

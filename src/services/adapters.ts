@@ -116,6 +116,46 @@ export const eternalReturnAdapter: SourceAdapter = {
   },
 };
 
+/**
+ * HoYoverse 공식 소식 페이지가 쓰는 공개 JSON 목록(getContentList).
+ * 글 주소는 앱 ID별 공식 소식 페이지 주소로 만든다. 게시 시각은 시간대가 명시되지 않아 '날짜'만 쓴다(정오 KST로 저장).
+ */
+const HOYO_APPS: Record<string, string> = {
+  '113fe6d3b4514cdd': 'https://hsr.hoyoverse.com/ko-kr/news/',
+  '3e9196a4b9274bd7': 'https://zenless.hoyoverse.com/ko-kr/news/',
+};
+export const hoyoJsonAdapter: SourceAdapter = {
+  type: 'hoyo-json',
+  label: 'HoYoverse 공식 소식 목록(JSON)',
+  auto: true,
+  parse(body, pageUrl) {
+    const app = pageUrl.match(/\/app\/([0-9a-f]{16})\//i)?.[1];
+    const base = app ? HOYO_APPS[app.toLowerCase()] : undefined;
+    if (!base) throw new ParseError('알 수 없는 HoYoverse 목록 주소예요.');
+    let j: any;
+    try { j = JSON.parse(body); } catch { throw new ParseError('JSON 응답이 아니에요.'); }
+    if (j?.retcode !== 0) throw new ParseError(`목록 응답 코드 ${j?.retcode ?? '?'}${j?.message ? ` (${String(j.message).slice(0, 60)})` : ''}`);
+    const list: any[] = j?.data?.list ?? [];
+    const out: ParsedItem[] = [];
+    for (const it of list) {
+      const id = String(it?.iInfoId ?? '').trim();
+      const title = htmlToText(String(it?.sTitle ?? ''));
+      if (!/^\d+$/.test(id) || !title) continue;
+      const dm = String(it?.dtStartTime ?? '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+      const bodyText = htmlToText(String(it?.sContent ?? ''));
+      out.push({
+        extId: id,
+        url: base + id,
+        title,
+        excerpt: htmlToText(String(it?.sIntro ?? '')) || bodyText.slice(0, 300),
+        publishedAt: dm ? Date.UTC(+dm[1], +dm[2] - 1, +dm[3], 3) : null, // 날짜만(12:00 KST)
+        body: bodyText || null,
+      });
+    }
+    return out;
+  },
+};
+
 export const linkAdapter: SourceAdapter = {
   type: 'link',
   label: '링크 모드(공식 페이지 열기·수동 등록)',
@@ -128,6 +168,7 @@ export const linkAdapter: SourceAdapter = {
 export const ADAPTERS: Record<SourceType, SourceAdapter> = {
   rss: rssAdapter,
   'html-er': eternalReturnAdapter,
+  'hoyo-json': hoyoJsonAdapter,
   link: linkAdapter,
 };
 

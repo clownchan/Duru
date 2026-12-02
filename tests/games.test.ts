@@ -127,7 +127,8 @@ describe('수집기: 캐시·중복·상태 구분', () => {
     const r1 = await api['games.refresh']();
     const er = r1.find((r) => r.sourceId === 'er-news')!;
     expect(er).toMatchObject({ status: 'ok', added: 3 });
-    expect(r1.filter((r) => r.status === 'link')).toHaveLength(6);
+    expect(r1.filter((r) => r.status === 'link')).toHaveLength(4);
+    expect(r1.filter((r) => r.sourceId.endsWith('-json')).map((r) => r.status)).toEqual(['network', 'network']); // 가짜 fetch에 없는 주소
     const r2 = await api['games.refresh']();
     expect(r2.find((r) => r.sourceId === 'er-news')!.added).toBe(0);
     expect(api['games.items']()).toHaveLength(3);
@@ -188,5 +189,36 @@ describe('수집기: 캐시·중복·상태 구분', () => {
       { ...b, id: 'ev1', title: '', category: 'event', publishedAt: 1, endsAt: 200 },
     ], 100);
     expect(out.map((i) => i.id)).toEqual(['ev1', 'ev2', 'up', 'bc']);
+  });
+});
+
+describe('HoYoverse 공식 소식 JSON', () => {
+  const zzzApi = 'https://sg-public-api-static.hoyoverse.com/content_v2_user/app/3e9196a4b9274bd7/getContentList?iChanId=288&iPage=1&iPageSize=20&sLangKey=ko-kr';
+  it('목록을 읽어 공식 글 주소·날짜·본문 텍스트를 만든다(스크립트는 텍스트로도 남기지 않음)', async () => {
+    const { hoyoJsonAdapter } = await import('../src/services/adapters');
+    const items = hoyoJsonAdapter.parse(fx('hoyo-list.json'), zzzApi);
+    expect(items).toHaveLength(2);
+    expect(items[1]).toMatchObject({ extId: '167562', url: 'https://zenless.hoyoverse.com/ko-kr/news/167562', title: '테스트 3.4 버전 내용 일람', excerpt: '테스트 소개' });
+    expect(new Date(items[1].publishedAt! + 9 * 3600e3).toISOString().slice(0, 10)).toBe('2026-12-02');
+    expect(items[1].body).toContain('2026/12/24 03:59 (UTC+8)');
+    expect(items[1].body).not.toContain('alert');
+  });
+  it('오류 코드·다른 앱 주소는 해석 실패로 구분한다', async () => {
+    const { hoyoJsonAdapter } = await import('../src/services/adapters');
+    expect(() => hoyoJsonAdapter.parse('{"retcode":1001,"message":"提交参数有误"}', zzzApi)).toThrow(/응답 코드 1001/);
+    expect(() => hoyoJsonAdapter.parse('{}', 'https://example.com/app/0000000000000000/x')).toThrow(/알 수 없는/);
+  });
+  it('수집 → 반복 갱신해도 중복 없고, 본문이 바뀌면 본문만 갱신한다', async () => {
+    let body = fx('hoyo-list.json');
+    const { api, store } = await makeApi(['2026-12-03', '09:00'], async (u) => (u === zzzApi ? { status: 200, body, contentType: 'application/json' } : { status: 404, body: '', contentType: '' }));
+    const r = await api['games.refresh']('zzz-json');
+    expect(r[0]).toMatchObject({ status: 'ok', added: 2 });
+    const it = store.listGameItems().find((i) => i.extId === '167562')!;
+    expect(it.endsAt).toBeNull(); // 목록 소개문에는 시각 없음
+    body = body.replace('테스트 소개', '테스트 소개').replace('03:59 (UTC+8)', '04:59 (UTC+8)');
+    const r2 = await api['games.refresh']('zzz-json');
+    expect(r2[0].added).toBe(0);
+    expect(store.getGameItem(it.id)!.body).toContain('04:59');
+    expect(store.listGameItems().filter((i) => i.extId === '167562')).toHaveLength(1);
   });
 });

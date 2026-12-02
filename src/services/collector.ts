@@ -14,7 +14,7 @@ export interface SourceResult {
   found: number;
 }
 
-export const USER_AGENT = 'Duru/0.1 (desktop; public notice reader)';
+export const USER_AGENT = 'Duru/0.2 (desktop; public notice reader)';
 
 export function defaultFetch(timeoutMs = 15000): FetchText {
   return async (url) => {
@@ -26,7 +26,7 @@ export function defaultFetch(timeoutMs = 15000): FetchText {
         redirect: 'follow',
         signal: ctrl.signal,
         credentials: 'omit',
-        headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/rss+xml,application/atom+xml,application/xml;q=0.9,*/*;q=0.5', 'Accept-Language': 'ko-KR,ko;q=0.9' },
+        headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/rss+xml,application/atom+xml,application/xml;q=0.9,application/json;q=0.9,*/*;q=0.5', 'Accept-Language': 'ko-KR,ko;q=0.9' },
       } as RequestInit);
       const body = (await res.text()).slice(0, 3_000_000);
       return { status: res.status, body, contentType: res.headers.get('content-type') ?? '' };

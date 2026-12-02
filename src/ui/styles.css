@@ -350,3 +350,23 @@ details.feedback summary { cursor: pointer; font-weight: 700; }
 details.sources { margin-top: 12px; font-size: 13px; color: var(--ink-2); }
 details.sources summary { cursor: pointer; font-weight: 600; }
 hr { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
+
+/* ---------- 게임 소식 ---------- */
+.game-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.gs { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 6px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 6px 6px 10px; }
+.gs.bad { border-color: #c9a46a; }
+.gs-name { grid-column: 1; background: none; border: 0; padding: 0; font-weight: 600; text-align: left; cursor: pointer; }
+.gs-name.on { text-decoration: underline; text-underline-offset: 3px; }
+.gs-mode { grid-column: 1; font-size: 12px; color: var(--muted); }
+.gs .btn { grid-column: 2; grid-row: 1 / span 2; }
+.news-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+@media (max-width: 760px) { .news-grid { grid-template-columns: 1fr; } }
+.news-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.nc-top { display: flex; gap: 4px; flex-wrap: wrap; }
+.nc-title { margin: 0; font-size: 15.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.nc-sum { margin: 0; font-size: 13.5px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.nc-sum .lbl { font-size: 11px; font-weight: 700; color: var(--navy); border: 1px solid var(--navy); border-radius: 4px; padding: 0 4px; margin-right: 6px; }
+.nc-meta { display: grid; grid-template-columns: auto 1fr; gap: 0 10px; margin: 0; font-size: 13px; }
+.nc-meta dt { color: var(--muted); }
+.nc-meta dd { margin: 0; }
+.nc-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 4px; }

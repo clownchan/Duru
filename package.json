@@ -16,6 +16,7 @@
   "author": "Duru",
   "license": "UNLICENSED",
   "devDependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "@types/node": "^22.10.1",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
@@ -24,16 +25,15 @@
     "electron": "^33.2.1",
     "electron-builder": "^25.1.8",
     "esbuild": "^0.24.0",
-    "resedit": "^2.0.3",
-    "typescript": "^5.6.3",
-    "vite": "^5.4.11",
-    "vitest": "^2.1.8",
     "fast-xml-parser": "^4.5.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "sql.js": "^1.12.0"
+    "resedit": "^2.0.3",
+    "sql.js": "^1.12.0",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.8"
   },
-  "dependencies": {},
   "productName": "Duru",
   "private": true,
   "build": {

@@ -488,6 +488,7 @@ export function SourceForm({ gameId, source }: { gameId: string; source?: { id: 
           <option value="rss">공개 RSS/Atom 피드 (자동)</option>
           <option value="link">링크 모드 (공식 페이지 열기·수동 등록)</option>
           <option value="html-er">이터널 리턴 새소식 목록 (전용 어댑터)</option>
+          <option value="hoyo-json">HoYoverse 공식 소식 JSON (스타레일·젠레스 존 제로)</option>
         </select>
       </Field>
       <Field label="주소"><input type="url" value={url} onChange={(e) => setUrl(e.target.value)} /></Field>

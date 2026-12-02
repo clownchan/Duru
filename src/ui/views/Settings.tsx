@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { call, callMain } from '../api';
 import { Field, useAction, useApp, useData } from '../components/common';
 import { ProfileEditor } from '../components/forms';
+import { AiSettings } from '../components/AiSettings';
 import type { AppSettings } from '../../storage/db';
 import { FEB29_RULE } from '../../domain/anniversary';
 import { fmtKst } from '../../domain/games';
@@ -49,6 +50,7 @@ export function Settings() {
             <Field label="하루 한 번 자동 갱신 시각" hint="이 시각에 꺼져 있었다면 다음 실행 때 갱신해요. 실패해도 이전 소식은 남겨요."><input type="time" value={s.gameRefreshTime} onChange={(e) => set({ gameRefreshTime: e.target.value })} /></Field>
             <p className="hint">마지막 전체 갱신: {s.lastGameRefreshAt ? fmtKst(s.lastGameRefreshAt) : '없음'}</p>
           </div>
+          <AiSettings />
           <div className="card">
             <h2 className="section-title">로컬 백업·복원</h2>
             <p className="hint">모든 데이터는 이 PC의 앱 데이터 폴더에만 있어요. 매일 자동 백업을 7개까지 보관해요.</p>
@@ -66,7 +68,7 @@ export function Settings() {
           <button className="btn primary mt" onClick={save}>저장</button>
         </div>
       </div>
-      <p className="hint mt">Duru {info.data?.version} · 외부 AI·클라우드 계정 없이 이 PC에서만 동작해요.</p>
+      <p className="hint mt">Duru {info.data?.version} · 데이터는 이 PC에만 저장돼요. 게임 공지 AI 요약을 켠 경우에만 공개 공지 텍스트를 외부 AI로 보내요.</p>
     </div>
   );
 }

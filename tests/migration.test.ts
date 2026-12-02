@@ -54,7 +54,10 @@ describe('0.1.0 → 0.2.0 데이터 이전', () => {
     expect(day.sum.unknown.kcal).toBe(1);
     expect(api['favorites.list']()[0].name).toBe('닭가슴살 샐러드');
 
-    expect(api['games.list']().map((g) => g.name)).toHaveLength(7);
+    const gl = api['games.list']();
+    expect(gl.map((g) => g.name)).toHaveLength(7);
+    expect(gl.find((g) => g.id === 'hsr')!.sources.map((x) => x.id)).toEqual(expect.arrayContaining(['hsr-site', 'hsr-json'])); // 공식 목록 출처 추가
+    expect(gl.find((g) => g.id === 'azur-promilia')!.officialUrl).toBe('https://azurpromilia.nexon.com/news/notice');
     // 원본 파일은 건드리지 않았다
     expect(Store.inspect(SQL, new Uint8Array(fs.readFileSync(path.join(__dirname, 'fixtures/duru-v1.sqlite')))).version).toBe(1);
   });

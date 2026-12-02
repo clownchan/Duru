@@ -1,5 +1,6 @@
 // 앱 서비스 계층: UI가 IPC로 부르는 모든 동작. 저장(Store)·도메인 규칙·수집기를 묶는다.
 import { buildCalendar } from '../domain/calendar';
+import { AiError, contentHash, Summarizer, validateSummary } from './ai';
 import { importFoodFile } from '../domain/foodImport';
 import { ACTIVITY_SOURCE, dailyNutrition, estimateEnergy, Food, FORMULA_SOURCE, macroObservation, NutritionProfile, NutritionSnapshot, sumSnapshots, TARGET_ASSUMPTION, targetStatus } from '../domain/nutrition';
 import { anniversaryDateInYear, dday, nextAnniversary } from '../domain/anniversary';
@@ -18,6 +19,9 @@ const must = (cond: unknown, msg: string) => { if (!cond) throw new ValidationEr
 export interface ApiDeps {
   now: () => number;
   fetchText: FetchText;
+  /** 설정된 AI 요약 제공자(키가 없으면 null). 메인 프로세스가 OS 보안 저장소의 키로 만든다. */
+  summarizer?: () => Summarizer | null;
+  hasAiKey?: () => boolean;
 }
 
 function validateSnapshot(n: NutritionSnapshot) {
@@ -386,7 +390,7 @@ export class DuruApi {
   'games.delete'(id: string) { this.store.deleteGame(id); }
   'sources.save'(s: { id?: string; gameId: string; type: SourceType; url: string; enabled: boolean; note?: string }) {
     must(isSafeHttpUrl(s.url), '소스 주소는 http(s) 주소여야 해요.');
-    must(['rss', 'html-er', 'link'].includes(s.type), '지원하지 않는 소스 형식이에요.');
+    must(['rss', 'html-er', 'hoyo-json', 'link'].includes(s.type), '지원하지 않는 소스 형식이에요.');
     const id = s.id ?? newId('src_');
     this.store.saveSource({ id, gameId: s.gameId, type: s.type, url: s.url.trim(), enabled: s.enabled, note: s.note ?? '' });
     return id;
@@ -399,7 +403,74 @@ export class DuruApi {
   }
   'games.items'() {
     const games = new Map(this.store.listGames().map((g) => [g.id, g]));
-    return sortItems(this.store.listGameItems(300), this.deps.now()).filter((i) => games.get(i.gameId)?.enabled).map((i) => ({ ...i, gameName: games.get(i.gameId)!.name }));
+    const sums = this.store.latestSummaries();
+    return sortItems(this.store.listGameItems(300), this.deps.now()).filter((i) => games.get(i.gameId)?.enabled).map((i) => {
+      const s = sums.get(i.id);
+      const fresh = s && s.hash === contentHash(i.title, i.body ?? i.summary);
+      const { body, ...rest } = i;
+      return { ...rest, hasBody: (body ?? i.summary ?? '').trim().length >= 20, gameName: games.get(i.gameId)!.name, ai: s ? { summary: s.summary, deadlineAt: s.deadlineAt, deadlineText: s.deadlineText, model: s.model, stale: !fresh } : null };
+    });
+  }
+
+  // ---------- 공지 AI 요약 (v2, 선택 사용) ----------
+  'ai.status'() {
+    const a = this.store.getSettings().ai;
+    return { ...a, hasKey: this.deps.hasAiKey?.() ?? false };
+  }
+  /** 켜기는 보내는 내용 안내를 본 뒤에만(consent=true). 끄면 새 요청을 보내지 않는다. */
+  'ai.configure'(c: { enabled?: boolean; model?: string; consent?: boolean }) {
+    const a = this.store.getSettings().ai;
+    const next = { ...a };
+    if (c.model !== undefined) { must(/^claude-[a-z0-9-]+$/.test(c.model), '모델 이름을 확인해 주세요.'); next.model = c.model; }
+    if (c.enabled !== undefined) {
+      if (c.enabled) { must(c.consent || a.consentAt, '보내는 내용 안내를 확인해 주세요.'); next.consentAt = a.consentAt ?? this.deps.now(); }
+      next.enabled = c.enabled;
+    }
+    return this.store.updateSettings({ ai: next }).ai;
+  }
+  private noticeFor(itemId: string) {
+    const it = this.store.getGameItem(itemId);
+    must(it, '소식을 찾을 수 없어요.');
+    const game = this.store.listGames().find((g) => g.id === it!.gameId);
+    const body = it!.body ?? it!.summary;
+    return { it: it!, hash: contentHash(it!.title, body), notice: { game: game?.name ?? '', title: it!.title, publishedDate: it!.publishedAt ? kstDate(it!.publishedAt) : null, body: body ?? '' } };
+  }
+  /** 한 공지 요약. 같은 원문 버전은 캐시를 쓴다. 공지 텍스트 외의 개인 데이터는 넣지 않는다. */
+  async 'ai.summarize'(itemId: string) {
+    const st = this.store.getSettings().ai;
+    must(st.enabled, 'AI 요약이 꺼져 있어요. 설정에서 켤 수 있어요.');
+    const sm = this.deps.summarizer?.();
+    must(sm, 'API 키가 없어요. 설정에서 키를 넣어 주세요.');
+    const { it, hash, notice } = this.noticeFor(itemId);
+    must(notice.body.trim().length >= 20, '본문이 없어 요약할 수 없어요. 원문을 열어 확인해 주세요.');
+    const cached = this.store.getSummary(it.id, hash);
+    if (cached) return { ...cached, cached: true };
+    let raw;
+    try { raw = await sm!.summarize(notice); } catch (e) {
+      if (e instanceof AiError) throw new ValidationError(e.message);
+      throw new ValidationError('AI 요약 중 오류가 났어요.');
+    }
+    let v;
+    try { v = validateSummary(raw, notice); } catch (e) { throw new ValidationError((e as Error).message); }
+    this.store.saveSummary({ itemId: it.id, hash, provider: sm!.provider, model: sm!.model, ...v });
+    return { ...v, provider: sm!.provider, model: sm!.model, createdAt: this.deps.now(), cached: false };
+  }
+  /** 갱신 뒤 요약이 없는 최근 공지만 조금씩(기본 6건). 키 오류·한도면 멈춘다. */
+  async 'ai.summarizePending'(limit = 6) {
+    const st = this.store.getSettings().ai;
+    if (!st.enabled || !this.deps.summarizer?.()) return { done: 0, failed: 0, skipped: true };
+    const games = new Map(this.store.listGames().map((g) => [g.id, g]));
+    const items = sortItems(this.store.listGameItems(100), this.deps.now()).filter((i) => games.get(i.gameId)?.enabled && !i.manual && (i.body ?? i.summary ?? '').trim().length >= 20);
+    let done = 0, failed = 0;
+    for (const i of items) {
+      if (done + failed >= limit) break;
+      if (this.store.getSummary(i.id, contentHash(i.title, i.body ?? i.summary))) continue;
+      try { await this['ai.summarize'](i.id); done++; } catch (e) {
+        failed++;
+        if (/키|한도/.test((e as Error).message)) break;
+      }
+    }
+    return { done, failed, skipped: false };
   }
   /** 수동 소식 등록. 원문 시각은 사용자가 확인해 입력한다. */
   'games.addManual'(m: { gameId: string; title: string; url?: string | null; summary?: string; startsAt?: number | null; endsAt?: number | null }) {
