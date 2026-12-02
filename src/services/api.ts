@@ -1,4 +1,5 @@
 // 앱 서비스 계층: UI가 IPC로 부르는 모든 동작. 저장(Store)·도메인 규칙·수집기를 묶는다.
+import { buildCalendar } from '../domain/calendar';
 import { anniversaryDateInYear, dday, nextAnniversary } from '../domain/anniversary';
 import { buildBriefing } from '../domain/briefing';
 import { addDays, DateStr, isValidDate, isValidTime, kstDate, weekday } from '../domain/dates';
@@ -80,6 +81,11 @@ export class DuruApi {
     return { events, occurrences: expandEvents(events, from, to) };
   }
   'events.get'(id: string) { return this.store.getEvent(id); }
+  /** 월간 캘린더: 일정 회차·기념일·기한 있는 할 일을 날짜별로 */
+  'calendar.range'(from: DateStr, to: DateStr) {
+    must(isValidDate(from) && isValidDate(to) && from <= to, '날짜 형식이 올바르지 않아요.');
+    return { today: this.today(), days: buildCalendar({ events: this.store.listEvents(), anniversaries: this.store.listAnniversaries(), todos: this.store.listTodos() }, from, to) };
+  }
   private validateEvent(e: Partial<CalendarEvent>) {
     if (e.title !== undefined) must(e.title.trim(), '제목을 입력해 주세요.');
     if (e.date !== undefined) must(isValidDate(e.date), '날짜를 확인해 주세요.');

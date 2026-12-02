@@ -1,7 +1,19 @@
 import { useState } from 'react';
 import { call, callMain, openExternal } from '../api';
 import { useAction, useApp, useData } from '../components/common';
+import { GamesTab } from './parts';
 import { CATEGORY_LABEL, Category, fmtKst, STATUS_LABEL } from '../../domain/games';
+
+export function GamesScreen({ tab, setTab }: { tab: string; setTab: (t: string) => void }) {
+  if (tab === 'sources') return (
+    <div className="page">
+      <header className="page-head"><h1 className="page-title">게임 소식</h1><span className="spacer" /><button className="btn" onClick={() => setTab('news')}>‹ 소식으로</button></header>
+      <h2 className="section-title">관심 게임과 소스</h2>
+      <GamesTab />
+    </div>
+  );
+  return <Games />;
+}
 
 export function Games() {
   const { openModal, navigate } = useApp();
@@ -20,11 +32,11 @@ export function Games() {
   return (
     <div className="page">
       <header className="page-head">
-        <h1 className="page-title">게임 브리핑</h1>
+        <h1 className="page-title">게임 소식</h1>
         <span className="page-sub">마지막 갱신 {settings.data?.lastGameRefreshAt ? fmtKst(settings.data.lastGameRefreshAt) : '없음'}</span>
         <span className="spacer" />
         <button className="btn" onClick={() => openModal({ kind: 'manualNews' })}>소식 수동 등록</button>
-        <button className="btn" onClick={() => navigate('plan', 'games')}>관심 게임 관리</button>
+        <button className="btn" onClick={() => navigate('games', 'sources')}>관심 게임 관리</button>
         <button className="btn primary" onClick={refresh} disabled={busy}>{busy ? '갱신 중…' : '새로고침'}</button>
       </header>
 

@@ -17,12 +17,12 @@ export function useBriefingAction() {
       case 'event.add': return openModal({ kind: 'event' });
       case 'checkin': return openModal({ kind: 'checkin' });
       case 'meal.add': return openModal({ kind: 'meal' });
-      case 'workout': return document.getElementById('card-workout')?.querySelector<HTMLElement>('button')?.focus();
+      case 'workout': return navigate('workout');
       case 'todo.focus': return document.getElementById('todo-quick')?.focus();
       case 'games': return navigate('games');
-      case 'anniv': return navigate('plan', 'anniv');
+      case 'anniv': return navigate('calendar', 'anniv');
       case 'records': return navigate('records');
-      case 'plan': return navigate('plan');
+      case 'plan': return navigate('calendar');
     }
   };
 }
@@ -89,7 +89,7 @@ export function Today() {
 
       <div className="today-grid">
         <div className="left">
-          <h2 className="section-title">오늘 일정<span className="spacer" /><button className="btn small" onClick={() => navigate('plan', 'events')}>전체 일정</button></h2>
+          <h2 className="section-title">오늘 일정<span className="spacer" /><button className="btn small" onClick={() => navigate('calendar')}>월간 캘린더</button></h2>
           {data.occurrences.length === 0 ? <p className="empty">오늘은 일정이 없어요. <button className="btn small" onClick={() => openModal({ kind: 'event' })}>일정 추가</button></p> : (
             <ul className="timeline">
               {data.occurrences.map((o, i) => {
@@ -135,7 +135,7 @@ export function Today() {
               {data.anniversaries[0] ? <span className="pill">{ddayLabel(data.anniversaries[0].dday)}</span> : <button className="btn small" onClick={() => openModal({ kind: 'anniv' })}>추가</button>}
             </div>
             {data.anniversaries.length > 1 && <div className="card-sub mt">{data.anniversaries.slice(1, 4).map((a) => `${a.title} ${ddayLabel(a.dday)}`).join(' · ')}</div>}
-            {data.anniversaries[0] && <div className="card-actions"><button className="btn small" onClick={() => navigate('plan', 'anniv')}>준비할 일 보기</button></div>}
+            {data.anniversaries[0] && <div className="card-actions"><button className="btn small" onClick={() => navigate('calendar', 'anniv')}>준비할 일 보기</button></div>}
           </div>
 
           <div className="card" id="card-workout">
@@ -159,7 +159,7 @@ export function Today() {
               <span className="spacer" /><button className="btn small" onClick={() => openModal({ kind: 'meal' })}>기록</button>
             </div>
             {tomorrowPlans.length > 0 && <div className="card-sub mt">내일 계획: {tomorrowPlans.map((p) => `${SLOT_LABEL[p.slot]} ${p.name}`).join(', ')}</div>}
-            <div className="card-actions"><button className="btn small ghost" onClick={() => openModal({ kind: 'meal', props: { plan: true } })}>내일 식사 계획</button><button className="btn small ghost" onClick={() => navigate('records')}>주간 피드백</button></div>
+            <div className="card-actions"><button className="btn small ghost" onClick={() => openModal({ kind: 'meal', props: { plan: true } })}>내일 식사 계획</button><button className="btn small ghost" onClick={() => navigate('diet')}>식단 보기</button></div>
           </div>
 
           <div className="card">

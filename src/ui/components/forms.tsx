@@ -88,11 +88,11 @@ export function EventForm({ event, occDate, preset }: { event?: CalendarEvent; o
 }
 
 // ---------- 할 일 ----------
-export function TodoForm({ todo, anniversaryId }: { todo?: { id: string; title: string; done: boolean; dueDate: string | null; anniversaryId?: string | null }; anniversaryId?: string }) {
+export function TodoForm({ todo, anniversaryId, preset }: { todo?: { id: string; title: string; done: boolean; dueDate: string | null; anniversaryId?: string | null }; anniversaryId?: string; preset?: { dueDate?: string } }) {
   const { closeModal } = useApp();
   const act = useAction();
   const [title, setTitle] = useState(todo?.title ?? '');
-  const [due, setDue] = useState(todo?.dueDate ?? '');
+  const [due, setDue] = useState(todo?.dueDate ?? preset?.dueDate ?? '');
   const save = async () => {
     const r = await act(() => call('todos.save', { id: todo?.id, title, done: todo?.done ?? false, dueDate: due || null, anniversaryId: todo?.anniversaryId ?? anniversaryId ?? null }), '저장했어요.');
     if (r) closeModal();

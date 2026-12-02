@@ -229,3 +229,56 @@ details.feedback summary { cursor: pointer; font-weight: 700; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* ---------- v0.2: 사이드바 보조 메뉴 ---------- */
+.nav-sep { height: 1px; background: #34343a; margin: 10px 14px; }
+.nav-btn.sub { font-size: 14.5px; padding: 8px 14px; }
+.sidebar-foot button .icon { width: 14px; height: 14px; vertical-align: -2px; margin-right: 4px; }
+
+/* ---------- 월간 캘린더 ---------- */
+.cal-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 18px; align-items: start; }
+.cal-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+.cal-month { font-family: var(--serif); font-size: 24px; margin: 0 6px; min-width: 140px; text-align: center; }
+.cal-hint { font-size: 12px; }
+.cal-grid { border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--card); overflow: hidden; }
+.cal-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.cal-row + .cal-row { border-top: 1px solid var(--line); }
+.cal-head { background: var(--paper-2); }
+.cal-wd { padding: 6px 8px; font-size: 12.5px; font-weight: 600; color: var(--muted); text-align: left; }
+.cal-wd.sun, .cal-date.sun .num { color: #9b2c22; }
+.cal-wd.sat, .cal-date.sat .num { color: #2b4a8a; }
+.cal-cell { position: relative; min-height: 104px; padding: 4px 4px 6px; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; cursor: default; min-width: 0; }
+.cal-cell:first-child { border-left: 0; }
+.cal-cell.other { background: #f1eee6; }
+.cal-cell.other .num, .cal-cell.other .cal-item { opacity: .55; }
+.cal-cell.selected { box-shadow: inset 0 0 0 2px var(--ink); background: #fffdf8; }
+.cal-cell.selected::after { content: ''; position: absolute; right: 0; top: 0; border-style: solid; border-width: 0 12px 12px 0; border-color: transparent var(--ink) transparent transparent; }
+.cal-date { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; background: none; border: 0; padding: 2px 4px; border-radius: 6px; cursor: pointer; }
+.cal-date .num { display: inline-grid; place-items: center; min-width: 24px; height: 24px; border-radius: 12px; font-weight: 600; font-size: 13px; }
+.cal-cell.today .cal-date .num { background: var(--ink); color: #fff !important; }
+.today-tag { font-size: 11px; font-weight: 700; color: var(--ink); border: 1px solid var(--ink); border-radius: 4px; padding: 0 4px; line-height: 16px; }
+.cal-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cal-item { width: 100%; display: flex; gap: 4px; align-items: baseline; text-align: left; background: none; border: 0; border-radius: 4px; padding: 1px 4px; font-size: 12px; cursor: pointer; min-width: 0; }
+.cal-item:hover { background: var(--navy-soft); }
+.cal-item .t { font-variant-numeric: tabular-nums; color: var(--muted); flex: none; }
+.cal-item .mk { flex: none; color: var(--navy); }
+.cal-item .ttl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cal-item.k-anniv { background: var(--navy-soft); }
+.cal-item.game .ttl::before { content: '◆ '; color: var(--navy); }
+.cal-item.done .ttl { text-decoration: line-through; color: var(--faint); }
+.cal-more { align-self: flex-start; background: none; border: 0; font-size: 12px; font-weight: 600; color: var(--navy); padding: 1px 4px; cursor: pointer; text-decoration: underline; }
+.cal-fill { flex: 1; min-height: 8px; }
+.cal-detail { position: sticky; top: 0; }
+.cal-detail:focus { outline: 2px solid var(--focus); }
+.cal-d-time { width: 52px; flex: none; font-weight: 600; font-size: 13px; }
+@media (max-width: 1100px) { .cal-layout { grid-template-columns: 1fr; } .cal-detail { position: static; } }
+@media (max-width: 760px) { .cal-cell { min-height: 72px; } .cal-item .t { display: none; } .cal-hint { display: none; } }
+/* 좁은 창: 초상은 오른쪽에 작게, 글은 배경판 위에 */
+@media (max-width: 860px) {
+  .briefing .portrait { height: 70%; right: -4%; opacity: .55; }
+  .briefing .speech { max-width: 100%; padding: 24px 20px; }
+  .briefing .speech > * { position: relative; }
+  .briefing .headline, .briefing .line { background: rgba(244,241,234,.82); border-radius: 6px; display: inline-block; padding: 0 6px; }
+  .app { grid-template-columns: 168px 1fr; }
+  .page { padding: 20px 18px 32px; }
+}

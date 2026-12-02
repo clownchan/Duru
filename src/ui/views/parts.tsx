@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { call, openExternal } from '../api';
-import { CheckBox, PlanTab, useAction, useApp, useData } from '../components/common';
+import { CheckBox, useAction, useApp, useData } from '../components/common';
 import { addDays, kstDate, WEEKDAY_KO, weekday } from '../../domain/dates';
 import { RECUR_LABEL } from '../../domain/recurrence';
 import { ddayLabel, FEB29_RULE } from '../../domain/anniversary';
@@ -9,26 +9,7 @@ import { MEAL_TAGS, SLOT_LABEL } from '../../domain/meals';
 import { STATUS_LABEL, fmtKst } from '../../domain/games';
 import { offsetLabel } from '../../domain/reminders';
 
-const TABS: [PlanTab, string][] = [['events', '일정'], ['todos', '할 일'], ['anniv', '기념일'], ['routines', '운동 루틴'], ['menus', '메뉴·식사 계획'], ['games', '관심 게임']];
-
-export function Plan({ tab, setTab }: { tab: PlanTab; setTab: (t: PlanTab) => void }) {
-  return (
-    <div className="page">
-      <header className="page-head"><h1 className="page-title">계획</h1></header>
-      <div className="tabs" role="tablist">
-        {TABS.map(([k, l]) => <button key={k} role="tab" className="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>)}
-      </div>
-      {tab === 'events' && <EventsTab />}
-      {tab === 'todos' && <TodosTab />}
-      {tab === 'anniv' && <AnnivTab />}
-      {tab === 'routines' && <RoutinesTab />}
-      {tab === 'menus' && <MenusTab />}
-      {tab === 'games' && <GamesTab />}
-    </div>
-  );
-}
-
-function EventsTab() {
+export function EventsTab() {
   const { openModal } = useApp();
   const [from, setFrom] = useState(kstDate(Date.now()));
   const to = addDays(from, 13);
@@ -68,7 +49,7 @@ function EventsTab() {
   );
 }
 
-function TodosTab() {
+export function TodosTab() {
   const { openModal } = useApp();
   const act = useAction();
   const { data } = useData(() => call('todos.list'));
@@ -91,7 +72,7 @@ function TodosTab() {
   );
 }
 
-function AnnivTab() {
+export function AnnivTab() {
   const { openModal } = useApp();
   const act = useAction();
   const { data } = useData(() => call('anniv.list'));
@@ -117,7 +98,7 @@ function AnnivTab() {
   );
 }
 
-function RoutinesTab() {
+export function RoutinesTab() {
   const { openModal } = useApp();
   const act = useAction();
   const { data } = useData(() => call('routines.list'));
@@ -143,7 +124,7 @@ function RoutinesTab() {
   );
 }
 
-function MenusTab() {
+export function MenusTab() {
   const { openModal } = useApp();
   const act = useAction();
   const favs = useData(() => call('favorites.list'));
@@ -179,7 +160,7 @@ function MenusTab() {
   );
 }
 
-function GamesTab() {
+export function GamesTab() {
   const { openModal } = useApp();
   const act = useAction();
   const { data } = useData(() => call('games.list'));
