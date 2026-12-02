@@ -12,6 +12,7 @@ import { defaultFetch } from '../src/services/collector';
 import { runScan, ReminderSlot } from '../src/domain/reminders';
 import { kstDate, kstToEpoch } from '../src/domain/dates';
 import { isSafeHttpUrl } from '../src/domain/games';
+import { checkNow, installNow, setupUpdater, updateStatus } from './updater';
 
 const APP_ID = 'app.duru.assistant';
 const isDev = !app.isPackaged;
@@ -251,6 +252,9 @@ const MAIN_ONLY: Record<string, (...a: any[]) => any> = {
     return Notification.isSupported();
   },
   'app.scanNow': () => tick(),
+  'update.status': () => updateStatus(),
+  'update.check': () => checkNow(),
+  'update.install': () => installNow(),
   'games.refreshAll': async () => { await refreshGames(true); return api.store.listSources(); },
   /** 식약처 식품영양성분 파일(CSV/JSON)을 골라 로컬 검색 색인으로 가져온다. 파일은 이 PC 안에서만 읽는다. */
   'foods.importFile': async () => {
@@ -353,6 +357,15 @@ if (!app.requestSingleInstanceLock()) {
     setInterval(tick, 30_000);
     powerMonitor.on('resume', () => setTimeout(tick, 2000));
     powerMonitor.on('unlock-screen', () => tick());
+    setupUpdater({
+      getWindow: () => win,
+      onChange: () => notifyChanged(),
+      onDownloaded: (v) => {
+        fs.mkdirSync(backupDir(), { recursive: true });
+        writeAtomic(path.join(backupDir(), `pre-update-${app.getVersion()}-to-${v.replace(/[^0-9a-z.-]/gi, '')}.sqlite`), api.store.export());
+      },
+      beforeQuit: () => { quitting = true; },
+    });
     if (process.env.DURU_SMOKE) runSmoke();
   });
   app.on('before-quit', () => { quitting = true; });
