@@ -23,17 +23,19 @@ const feedXml = fs.readFileSync(path.join(root, 'tests/fixtures/feed.rss.xml'), 
 const server = http.createServer((req, res) => {
   if (req.url.startsWith('/feed')) { res.writeHead(200, { 'content-type': 'application/rss+xml; charset=utf-8' }); res.end(feedXml); return; }
   if (req.url.startsWith('/blocked')) { res.writeHead(403); res.end('no'); return; }
+  if (req.url.startsWith('/content_v2_user/app/3e9196a4b9274bd7/getContentList')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(fs.readFileSync(path.join(root, 'tests/fixtures/hoyo-list.json'))); return; }
   res.writeHead(404); res.end();
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const port = server.address().port;
 const feedUrl = `http://127.0.0.1:${port}/feed`;
 
-async function launch() {
+async function launch(dir = userData) {
   const app = await electron.launch({
     executablePath: electronBin,
     args: ['--no-sandbox', root],
-    env: { ...process.env, DURU_USER_DATA: userData, DURU_SHOW: '1', NODE_OPTIONS: '' },
+    // DURU_TEST_AI=1: AI 요약은 실제 호출 없이 '테스트 응답'을 쓴다
+    env: { ...process.env, DURU_USER_DATA: dir, DURU_SHOW: '1', NODE_OPTIONS: '', DURU_TEST_AI: '1' },
   });
   const win = await app.firstWindow();
   await win.setViewportSize({ width: 1320, height: 860 }).catch(() => {});
@@ -49,6 +51,34 @@ async function readDb() {
   return { q, close: () => db.close() };
 }
 const kst = (ms) => { const d = new Date(ms + 9 * 3600e3); const p = (n) => String(n).padStart(2, '0'); return { date: `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`, time: `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`, dow: d.getUTCDay() }; };
+
+// 0. 0.1.0 DB 사본으로 앱을 열어 이전 확인(원본 픽스처는 그대로)
+{
+  const oldDir = fs.mkdtempSync(path.join(os.tmpdir(), 'duru-v1-'));
+  fs.copyFileSync(path.join(root, 'tests/fixtures/duru-v1.sqlite'), path.join(oldDir, 'duru.sqlite'));
+  const o = await launch(oldDir);
+  try {
+    await o.win.waitForTimeout(800);
+    const pre = fs.readdirSync(path.join(oldDir, 'backups')).filter((f) => f.startsWith('pre-migrate-v1-'));
+    check('이전 DB: 올리기 전 원본을 backups에 보관', pre.length === 1, pre.join());
+    const SQL = await initSqlJs();
+    const db = new SQL.Database(fs.readFileSync(path.join(oldDir, 'duru.sqlite')));
+    const v = db.exec(`SELECT value FROM meta WHERE key='schema_version'`)[0].values[0][0];
+    db.close();
+    check('이전 DB: 스키마 2로 이전', v === '2', v);
+    await o.win.locator('.sidebar').getByRole('button', { name: '캘린더', exact: true }).click();
+    await o.win.getByRole('button', { name: '이전 달' }).click().catch(() => {});
+    const cal = (await callApi(o.win, 'calendar.range', '2026-11-01', '2026-12-31')).result.days;
+    check('이전 DB: 반복 일정·이번만 수정·기념일 유지', cal['2026-11-24']?.some((e) => e.title === '주간 회의' && e.time === '11:00') && cal['2026-12-01']?.some((e) => e.time === '10:00'));
+    const d = (await callApi(o.win, 'diet.day', '2026-11-30')).result;
+    check('이전 DB: 옛 식사 기록은 영양 미확인', d.meals.length === 1 && d.meals[0].nutrition === null && d.unknownItems === 1);
+    await o.win.locator('.sidebar').getByRole('button', { name: '식단', exact: true }).click();
+    await o.win.locator('input[type=date]').first().fill('2026-11-30');
+    await o.win.getByText('영양 미확인').first().waitFor();
+    await shot(o.win, '00-migrated-diet');
+  } catch (e) { check('이전 DB 확인 예외', false, String(e?.stack ?? e)); }
+  finally { await o.app.evaluate(({ app }) => { app.emit('before-quit'); app.quit(); }).catch(() => {}); await o.app.close().catch(() => {}); }
+}
 
 let { app, win } = await launch();
 try {
@@ -85,7 +115,7 @@ try {
   check('할 일 추가·완료', (await callApi(win, 'todos.list')).result.some((x) => x.title === '택배 보내기' && x.done));
 
   // 4. 컨디션 기록 (브리핑과 무관하게 사이드바에서 바로)
-  await win.locator('.sidebar').getByRole('button', { name: '컨디션 기록' }).click();
+  await win.locator('.sidebar').getByRole('button', { name: '건강 체크인' }).click();
   await win.getByLabel('수면(시간, 선택)').fill('5');
   await win.getByRole('group', { name: '피로' }).getByRole('button', { name: /^4$/ }).click();
   await win.getByRole('dialog').getByRole('button', { name: '저장' }).click();
@@ -95,6 +125,7 @@ try {
   check('피로 체크인 후 브리핑 배려 표정', brief.expression === 'empathy' || brief.expression === 'focus', `${brief.expression}: ${brief.line}`);
 
   // 5. 운동 추천 검토·편집·적용 (이유 표시 확인)
+  await win.locator('.sidebar').getByRole('button', { name: '운동', exact: true }).click();
   await win.getByRole('button', { name: '추천 받기' }).first().click();
   await win.getByText('추천 이유', { exact: false }).first().waitFor({ timeout: 3000 }).catch(() => {});
   await shot(win, '05-recommend');
@@ -114,6 +145,7 @@ try {
   check('추천에서 점프 동작 제외', routines[0].items.every((i) => !(i.tags ?? []).includes('jump')));
 
   // 6. 오늘만 짧게 → 원본 유지
+  await win.locator('.sidebar').getByRole('button', { name: '오늘', exact: true }).click();
   await win.locator('#card-workout').getByRole('button', { name: '오늘만 짧게' }).click();
   await win.waitForTimeout(400);
   const wt = (await callApi(win, 'workout.today')).result[0];
@@ -126,7 +158,8 @@ try {
   check('운동 완료와 체감 난이도', (await callApi(win, 'workout.today')).result[0].rpe === 6);
 
   // 7. 식사 기록 + 태그 제안 확인
-  await win.locator('.sidebar').getByRole('button', { name: '식사 기록' }).click();
+  await win.keyboard.press('Control+Shift+M');
+  await win.getByRole('button', { name: '이름만 기록(영양 미확인)' }).click();
   await win.getByLabel('음식').fill('치킨 배달');
   await win.getByText('제안:').waitFor();
   await shot(win, '07-meal-form');
@@ -139,7 +172,7 @@ try {
   check('기록 부족 시 식사 피드백 보류', fb.status === 'insufficient' && fb.patterns.length === 0);
 
   // 8. 기념일 (복수 알림)
-  await win.locator('.sidebar').getByRole('button', { name: '계획', exact: true }).click();
+  await win.locator('.sidebar').getByRole('button', { name: '캘린더', exact: true }).click();
   await win.getByRole('tab', { name: '기념일' }).click();
   await win.getByRole('button', { name: '+ 기념일 추가' }).click();
   await win.getByLabel('이름').fill('지민 생일');
@@ -151,7 +184,8 @@ try {
   check('기념일 2/29 + 복수 알림', ann.offsetsDays.join() === '7,1,0' && /-02-2[89]$/.test(ann.next), ann.next);
 
   // 9. 관심 게임: 7개 확인 → 8번째 추가 → 지원 피드 연결 → 갱신·중복 방지
-  await win.getByRole('tab', { name: '관심 게임' }).click();
+  await win.locator('.sidebar').getByRole('button', { name: '게임 소식', exact: true }).click();
+  await win.getByRole('button', { name: '게임·출처 관리' }).click();
   const gcount = await win.locator('.card h4').count();
   check('초기 관심 게임 7개 표시', gcount === 7, String(gcount));
   await shot(win, '09-games-config');
@@ -172,23 +206,121 @@ try {
   items = (await callApi(win, 'games.items')).result;
   check('반복 갱신에도 중복 없음', items.filter((i) => i.gameName === '테스트 게임').length === 2);
   const srcs = (await callApi(win, 'games.list')).result.flatMap((g) => g.sources);
-  const seededLink = ['nikke-lounge', 'azur-news', 'mongil-forum', 'hsr-site', 'zzz-site', 'trickcal-lounge'];
-  check('기본 링크 모드 소스 6개 상태 표시', seededLink.every((id) => srcs.find((x) => x.id === id)?.lastStatus === 'link'));
+  const seededLink = ['nikke-lounge', 'azur-news', 'mongil-forum', 'trickcal-lounge'];
+  check('기본 링크 모드 소스 4개 상태 표시', seededLink.every((id) => srcs.find((x) => x.id === id)?.lastStatus === 'link'));
+  const hoyo = ['hsr-json', 'zzz-json'].map((id) => srcs.find((x) => x.id === id));
+  check('스타레일·젠레스 공식 목록(실서비스) 접근 시도 결과 기록', hoyo.every((x) => x && x.lastStatus !== 'never'), hoyo.map((x) => `${x?.id}=${x?.lastStatus}`).join(', '));
   const er = srcs.find((x) => x.id === 'er-news');
   check('이터널 리턴 실서비스 접근 시도 결과 기록', er.lastStatus !== 'never', `${er.lastStatus}: ${er.lastMessage}`);
   await shot(win, '10-games-config-after');
 
   // 10. 게임 브리핑 → 일정 연계
-  await win.locator('.sidebar').getByRole('button', { name: '게임 브리핑' }).click();
+  await win.locator('.sidebar').getByRole('button', { name: '게임 소식', exact: true }).click();
   await win.getByText('겨울 출석 이벤트 안내').waitFor();
   await shot(win, '11-games-news');
-  await win.locator('li', { hasText: '겨울 출석 이벤트 안내' }).getByRole('button', { name: '일정 등록' }).click();
+  await win.locator('.news-card', { hasText: '겨울 출석 이벤트 안내' }).getByRole('button', { name: '캘린더에 등록' }).click();
   await win.getByRole('dialog').getByText('종료 2026.12.15 23:59 KST').waitFor();
   await shot(win, '12-game-to-event');
   await win.getByRole('button', { name: '일정으로 등록' }).click();
   await win.getByRole('dialog').waitFor({ state: 'detached' });
   const evs = (await callApi(win, 'events.range', '2026-12-15', '2026-12-15')).result.occurrences;
   check('게임 이벤트 마감 → 일정 등록(마감 1시간 전)', evs.some((o) => o.time === '22:59'), JSON.stringify(evs.map((o) => o.time)));
+
+  // 10-1. 월간 캘린더: 게임에서 온 일정 표시, +N개, 빈 칸 두 번 → 날짜 채운 추가 폼
+  await win.locator('.sidebar').getByRole('button', { name: '캘린더', exact: true }).click();
+  await win.getByRole('tab', { name: '월간' }).click();
+  for (const tt of ['A 회의', 'B 점심', 'C 운동', 'D 통화']) await callApi(win, 'events.create', { title: tt, date: '2026-12-15', time: '1' + (tt.charCodeAt(0) - 60) + ':00', recur: 'none' });
+  let calOk = false;
+  for (let k = 0; k < 14 && !calOk; k++) { if (await win.locator('[data-date="2026-12-15"]').count()) calOk = true; else await win.getByRole('button', { name: '다음 달' }).click(); }
+  const cell = win.locator('[data-date="2026-12-15"]');
+  await cell.getByRole('button', { name: /더 보기/ }).click();
+  const detailCount = await win.locator('#cal-detail li').count();
+  check('+N개 → 그 날짜 전체 목록', detailCount === 5, String(detailCount));
+  check('월간 캘린더에 게임 소식 일정 표시', (await win.locator('#cal-detail').getByText('게임 소식', { exact: true }).count()) === 1);
+  await win.locator('[data-date="2026-12-16"] .cal-fill').dblclick();
+  check('빈 칸 두 번 누르기 → 날짜 채운 일정 폼', (await win.getByLabel('날짜', { exact: true }).inputValue()) === '2026-12-16');
+  await win.getByLabel('제목', { exact: true }).fill('캘린더에서 추가');
+  await win.keyboard.press('Enter');
+  await win.locator('[data-date="2026-12-16"]').getByText('캘린더에서 추가').waitFor();
+  check('추가한 일정이 월간 보기에 바로 반영', true);
+  await shot(win, '17-calendar');
+
+  // 10-2. 식단: 공식 형식 파일 가져오기 → 검색 → 1회분/g 환산 → 기록·합계
+  await app.evaluate(({ dialog }, p) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [p] }); }, path.join(root, 'tests/fixtures/foods-standard.csv'));
+  await win.locator('.sidebar').getByRole('button', { name: '식단', exact: true }).click();
+  await win.getByRole('tab', { name: '식품 DB' }).click();
+  await win.getByRole('button', { name: '파일 가져오기' }).first().click();
+  await win.getByRole('dialog').getByRole('button', { name: '파일 가져오기' }).click();
+  await win.getByText(/식품 3개를 가져왔어요/).waitFor();
+  check('식품 파일(공식 머리글 CSV) 가져오기', true);
+  await win.keyboard.press('Escape');
+  await win.getByRole('tab', { name: '하루 기록' }).click();
+  await win.keyboard.press('Control+Shift+M');
+  await win.getByLabel('식품 검색').fill('김치');
+  await win.locator('.picker-item').first().click();
+  await win.getByLabel('몇 회분').fill('2');
+  const tb = await win.locator('.total-box').innerText();
+  check('1회 참고량 배수 → 양·영양 즉시 환산', /500g/.test(tb) && /250kcal/.test(tb), tb.replace(/\n/g, ' '));
+  await win.getByRole('button', { name: 'g로 입력' }).click();
+  check('g 입력으로 전환해도 같은 양 유지', (await win.getByLabel('먹은 양(g)').inputValue()) === '500');
+  await shot(win, '18-food-picker');
+  await win.getByRole('dialog').getByRole('button', { name: '기록', exact: true }).click();
+  await win.getByRole('dialog').waitFor({ state: 'detached' });
+  const dd = (await callApi(win, 'diet.day', t.date)).result;
+  check('식단 합계는 확인된 값만 + 미확인 건수 표시', dd.sum.totals.kcal === 250 && dd.unknownItems === 1, `${dd.sum.totals.kcal}kcal, 미확인 ${dd.unknownItems}`);
+  await win.getByRole('tab', { name: '목표·프로필' }).click();
+  await win.getByRole('button', { name: '여성' }).click();
+  await win.getByLabel('출생 연도').fill('1994');
+  await win.getByLabel('키(cm)').fill('163');
+  await win.getByRole('button', { name: '가벼운 활동' }).click();
+  await win.getByRole('button', { name: '프로필 저장' }).click();
+  await win.getByText(/프로필을 저장했어요/).waitFor();
+  await win.getByRole('button', { name: '이 추정 범위를 목표로 확정' }).click();
+  await win.getByText('추정 범위를 목표로 확정했어요.').waitFor();
+  const tg1 = (await callApi(win, 'diet.energy')).result.target;
+  await callApi(win, 'body.setWeight', t.date, 58);
+  const e2 = (await callApi(win, 'diet.energy')).result;
+  check('체중이 바뀌어도 확정 목표는 그대로(새 추정 표시만)', JSON.stringify(e2.target) === JSON.stringify(tg1) && e2.stale === true, `${tg1.min}~${tg1.max}`);
+  await win.getByRole('tab', { name: '하루 기록' }).click();
+  await win.locator('.status-line').waitFor();
+  await shot(win, '19-diet-day');
+
+  // 10-3. 게임 AI 요약(테스트 응답) — 켜기 전 안내 확인, 원문 링크 유지, 일정 자동 생성 없음
+  const zzz = (await callApi(win, 'games.list')).result.find((g) => g.id === 'zzz').sources.find((x) => x.id === 'zzz-json');
+  await callApi(win, 'sources.save', { ...zzz, url: `http://127.0.0.1:${port}/content_v2_user/app/3e9196a4b9274bd7/getContentList?iChanId=288` });
+  const zr = (await callApi(win, 'games.refresh', 'zzz-json')).result[0];
+  check('HoYoverse 목록(JSON 픽스처) 수집', zr.status === 'ok' && zr.added === 2, `${zr.status} ${zr.message}`);
+  const evBefore = (await callApi(win, 'calendar.range', '2026-12-01', '2026-12-31')).result;
+  await win.locator('.sidebar').getByRole('button', { name: '설정', exact: true }).click();
+  const onBtn = win.getByRole('button', { name: 'AI 요약 켜기' });
+  check('안내 확인 전에는 AI 요약을 켤 수 없음', await onBtn.isDisabled());
+  await win.getByLabel(/공지 텍스트만 외부 AI로 보낸다는 것을 확인/).check();
+  await onBtn.click();
+  await win.getByText(/AI 요약을 켰어요/).waitFor();
+  await win.locator('.sidebar').getByRole('button', { name: '게임 소식', exact: true }).click();
+  const card = win.locator('.news-card', { hasText: '테스트 3.4 버전 내용 일람' });
+  await card.getByRole('button', { name: 'AI 요약' }).click();
+  await card.getByText('[테스트 응답]').waitFor();
+  const it34 = (await callApi(win, 'games.items')).result.find((i) => i.title === '테스트 3.4 버전 내용 일람');
+  check('AI 요약 카드: 원문 링크 유지·검증된 마감(KST)', it34.url === 'https://zenless.hoyoverse.com/ko-kr/news/167562' && it34.ai && new Date(it34.ai.deadlineAt + 9 * 3600e3).toISOString().slice(0, 16) === '2026-12-24T04:59');
+  const evAfter = (await callApi(win, 'calendar.range', '2026-12-01', '2026-12-31')).result;
+  check('AI 요약은 일정을 만들지 않음', JSON.stringify(evBefore.days) === JSON.stringify(evAfter.days));
+  await card.getByRole('button', { name: '캘린더에 등록' }).click();
+  check('일정 등록 시 날짜·시간은 사용자가 확인(마감 1시간 전 제안)', (await win.getByLabel('날짜(확인 필요)').inputValue()) === '2026-12-24');
+  await win.keyboard.press('Escape');
+  await shot(win, '20-games-ai');
+
+  // 10-4. 운동: 지금 나에게 맞는 운동 → 오늘 계획에 추가(그날만)
+  await win.locator('.sidebar').getByRole('button', { name: '운동', exact: true }).click();
+  await win.getByText('이렇게 고른 이유').waitFor();
+  const nowR = (await callApi(win, 'workout.now')).result.result;
+  check('지금 맞는 운동: 한 가지·이유·시간·가벼운 대안', nowR.ok && nowR.reasons.length >= 3 && nowR.pick.estMinutes > 0 && !!nowR.lighter, nowR.ok ? `${nowR.pick.name} ${nowR.pick.estMinutes}분` : '');
+  await shot(win, '21-workout');
+  const routinesBefore = JSON.stringify((await callApi(win, 'routines.list')).result);
+  await win.getByRole('button', { name: '오늘 계획에 추가', exact: true }).click();
+  await win.getByText(/오늘 계획에 넣었어요/).waitFor();
+  const ses = (await callApi(win, 'workout.sessions')).result;
+  check('추천을 오늘 계획에만 추가(루틴 그대로)', ses.length === 1 && ses[0].date === t.date && JSON.stringify((await callApi(win, 'routines.list')).result) === routinesBefore);
 
   // 11. 알림: 1분 뒤 일정 → 트레이 상태(창 닫기)에서 발송, 재스캔·절전 복귀에도 1회
   const soon = kst(Date.now() + 60_000);
@@ -227,6 +359,8 @@ try {
   check('네트워크 실패 시 상태 표시·이전 캐시 유지', off.status === 'network' && kept === 2, `${off.status}, ${kept}건`);
   const offEv = await callApi(win, 'events.create', { title: '오프라인 일정', date: t.date, time: '22:00', recur: 'none' });
   check('네트워크 없이 일정 추가', offEv.ok);
+  await win.locator('.sidebar').getByRole('button', { name: '오늘', exact: true }).click();
+  await win.waitForTimeout(500);
   await shot(win, '13-today-filled');
   await win.locator('.sidebar').getByRole('button', { name: '기록', exact: true }).click();
   await win.waitForTimeout(500);

@@ -375,7 +375,7 @@ export function suggestNow(p: Profile, today: string, checkinToday: Checkin | nu
   else if (c) reasons.push(`오늘 컨디션 기록(피로 ${c.fatigue ?? '-'}/5, 수면 ${c.sleepHours ?? '-'}시간)에 무리가 없어 보통 강도로 골랐어요.`);
   if (yesterday && daysSince === 1) reasons.push(`어제 '${yesterday.name}'(${TYPE_LABEL[yesterday.type]})을 했어요.${pick.type !== yesterday.type ? ' 같은 종류가 이어지지 않게 바꿨어요.' : ''}`);
   else if (yesterday) reasons.push(`마지막 운동은 ${daysSince}일 전 '${yesterday.name}'이에요.`);
-  else reasons.push('최근 7일 완료 기록이 없어 부담 없는 구성부터 골랐어요.');
+  else if (!doneToday.length) reasons.push('최근 7일 완료 기록이 없어 부담 없는 구성부터 골랐어요.');
   if (hardRecent.length) reasons.push(`최근 체감 난이도 ${hardRecent[0].rpe}/10인 날이 있어 강도를 올리지 않았어요.`);
   if (best.goals.includes(goal)) reasons.push(`목표 '${GOAL_LABEL[goal]}'에 맞는 종류예요.`);
   reasons.push(`운동 경험 '${EXP_LABEL[exp]}'와 ${best.equipment.length ? `가진 장비(${best.equipment.map((e) => EQUIP_LABEL[e]).join(', ')})` : '장비 없이'}에 맞췄어요.`);
