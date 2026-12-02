@@ -1,0 +1,18 @@
+{
+  "id": "duru",
+  "displayName": "두루",
+  "defaultExpression": "default",
+  "portrait": {"width": 512, "height": 512, "format": "png", "transparent": true},
+  "expressions": {
+    "default": {"file": "portraits/default.png", "label": "기본", "use": "아침 브리핑과 평소 일정 안내"},
+    "focus": {"file": "portraits/focus.png", "label": "집중", "use": "다가오는 일정, 기념일 준비, 게임 이벤트 마감"},
+    "empathy": {"file": "portraits/empathy.png", "label": "배려", "use": "피로 체크인과 운동 조정"},
+    "joy": {"file": "portraits/joy.png", "label": "기쁨", "use": "관심 게임 소식과 할 일 완료"},
+    "relaxed": {"file": "portraits/relaxed.png", "label": "편안함", "use": "저녁 체크인과 기록 저장"}
+  },
+  "reference": {
+    "characterSheet": "reference/character-sheet.png",
+    "expressionAtlas": "reference/expression-atlas.png",
+    "approvedConcept": "reference/approved-concept.png"
+  }
+}

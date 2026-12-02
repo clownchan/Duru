@@ -1,0 +1,315 @@
+// 앱 서비스 계층: UI가 IPC로 부르는 모든 동작. 저장(Store)·도메인 규칙·수집기를 묶는다.
+import { anniversaryDateInYear, dday, nextAnniversary } from '../domain/anniversary';
+import { buildBriefing } from '../domain/briefing';
+import { addDays, DateStr, isValidDate, isValidTime, kstDate, weekday } from '../domain/dates';
+import { GameItem, isSafeHttpUrl, normalizeUrl, parseEventTimes, sortItems, classify, SourceType } from '../domain/games';
+import { Meal, weeklyFeedback, suggestTags, MealSlot } from '../domain/meals';
+import { CalendarEvent, EditScope, EventPatch, expandEvents, planDelete, planEdit } from '../domain/recurrence';
+import { Checkin, effectiveItems, ExerciseItem, recommend, Routine, shortenItems, estimateMinutes, DayStatus } from '../domain/workout';
+import { AppSettings, newId, Store } from '../storage/db';
+import { collectAll, FetchText, SourceResult } from './collector';
+
+export class ValidationError extends Error {}
+const must = (cond: unknown, msg: string) => { if (!cond) throw new ValidationError(msg); };
+
+export interface ApiDeps {
+  now: () => number;
+  fetchText: FetchText;
+}
+
+export class DuruApi {
+  constructor(public store: Store, private deps: ApiDeps) {}
+
+  private today(): DateStr { return kstDate(this.deps.now()); }
+
+  // ---------- 설정 ----------
+  'settings.get'() { return this.store.getSettings(); }
+  'settings.update'(patch: Partial<AppSettings>) {
+    if (patch.briefingMorning) must(isValidTime(patch.briefingMorning), '브리핑 시간 형식이 올바르지 않아요.');
+    if (patch.gameRefreshTime) must(isValidTime(patch.gameRefreshTime), '갱신 시간 형식이 올바르지 않아요.');
+    return this.store.updateSettings(patch);
+  }
+
+  // ---------- 오늘 ----------
+  'today.get'() {
+    const now = this.deps.now();
+    const today = this.today();
+    const s = this.store.getSettings();
+    const events = this.store.listEvents();
+    const occ = expandEvents(events, today, today);
+    const upcoming = expandEvents(events, addDays(today, 1), addDays(today, 7)).slice(0, 5);
+    const todos = this.store.listTodos();
+    const visibleTodos = todos.filter((t) => !t.done || (t.doneAt != null && kstDate(t.doneAt) === today));
+    const anns = this.store.listAnniversaries().map((a) => ({ ...a, dday: dday(a, today), next: nextAnniversary(a, today) })).sort((a, b) => a.dday - b.dday);
+    const checkin = this.store.listCheckins(today, today)[0] ?? null;
+    const workout = this.workoutForDate(today);
+    const meals = this.store.listMeals(today, today);
+    const plans = this.store.listMealPlans(today, addDays(today, 1));
+    const games = this.store.listGames().filter((g) => g.enabled);
+    const gameName = new Map(games.map((g) => [g.id, g.name]));
+    const items = sortItems(this.store.listGameItems(100).filter((i) => gameName.has(i.gameId)), now);
+    const newItems = items.filter((i) => !i.manual && i.fetchedAt >= now - 24 * 3600000).length;
+    const briefing = buildBriefing({
+      now, today,
+      occurrences: occ.map((o) => ({ title: o.title, date: o.date, time: o.time })),
+      todos: visibleTodos.map((t) => ({ title: t.title, done: t.done, dueDate: t.dueDate })),
+      anniversaries: anns.map((a) => ({ title: a.title, dday: a.dday })),
+      checkinToday: checkin ? { fatigue: checkin.fatigue, sleepHours: checkin.sleepHours } : null,
+      workoutToday: workout[0] ? { name: workout[0].routine.name, status: workout[0].status } : null,
+      mealsToday: meals.length,
+      gameEndingSoon: items.filter((i) => i.endsAt).map((i) => ({ game: gameName.get(i.gameId)!, title: i.title, endsAt: i.endsAt! })),
+      newGameItems: newItems,
+      eveningTime: s.briefingEvening,
+    });
+    const inbox = this.store.listReminderLog(now - 7 * 86400000).filter((r) => !r.seen && (r.status === 'missed' || r.status === 'held'));
+    const sources = this.store.listSources();
+    return {
+      now, today, settings: s, briefing, occurrences: occ, upcoming, todos: visibleTodos, anniversaries: anns.slice(0, 5), checkin, workout, meals, mealPlans: plans,
+      games: items.slice(0, 6).map((i) => ({ ...i, gameName: gameName.get(i.gameId)! })),
+      lastGameRefreshAt: s.lastGameRefreshAt,
+      sourceProblems: sources.filter((x) => x.enabled && ['network', 'parse', 'blocked'].includes(x.lastStatus)).length,
+      inbox,
+      latestWeight: this.store.latestWeight(),
+    };
+  }
+
+  // ---------- 일정 ----------
+  'events.range'(from: DateStr, to: DateStr) {
+    must(isValidDate(from) && isValidDate(to), '날짜 형식이 올바르지 않아요.');
+    const events = this.store.listEvents();
+    return { events, occurrences: expandEvents(events, from, to) };
+  }
+  'events.get'(id: string) { return this.store.getEvent(id); }
+  private validateEvent(e: Partial<CalendarEvent>) {
+    if (e.title !== undefined) must(e.title.trim(), '제목을 입력해 주세요.');
+    if (e.date !== undefined) must(isValidDate(e.date), '날짜를 확인해 주세요.');
+    if (e.time) must(isValidTime(e.time), '시간을 확인해 주세요.');
+    if (e.recurUntil) must(isValidDate(e.recurUntil) && (!e.date || e.recurUntil >= e.date), '반복 종료일을 확인해 주세요.');
+    if (e.remindOffsets) must(e.remindOffsets.every((n) => Number.isInteger(n) && n >= 0 && n <= 60 * 24 * 30), '알림 시간을 확인해 주세요.');
+  }
+  'events.create'(e: Pick<CalendarEvent, 'title' | 'date' | 'time' | 'recur'> & Partial<Pick<CalendarEvent, 'durationMin' | 'note' | 'recurUntil' | 'remindOffsets' | 'gameItemId' | 'exceptions'>>) {
+    this.validateEvent(e);
+    const ev: CalendarEvent = {
+      id: newId('ev_'), title: e.title.trim(), date: e.date, time: e.time, recur: e.recur,
+      durationMin: e.durationMin ?? 60, note: e.note ?? '', recurUntil: e.recurUntil ?? null, remindOffsets: e.remindOffsets ?? [], gameItemId: e.gameItemId ?? null, exceptions: e.exceptions ?? [],
+    };
+    this.store.saveEvent(ev);
+    return ev;
+  }
+  'events.update'(id: string, occDate: DateStr, scope: EditScope, patch: EventPatch) {
+    const ev = this.store.getEvent(id);
+    must(ev, '일정을 찾을 수 없어요.');
+    this.validateEvent({ ...patch, date: patch.date ?? undefined });
+    const plan = planEdit(ev!, occDate, scope, patch, newId('ev_'));
+    this.store.tx(() => {
+      if (plan.update) this.store.saveEvent(plan.update);
+      if (plan.create) this.store.saveEvent(plan.create);
+    });
+    return plan;
+  }
+  'events.delete'(id: string, occDate: DateStr, scope: EditScope) {
+    const ev = this.store.getEvent(id);
+    if (!ev) return;
+    const plan = planDelete(ev, occDate, scope);
+    if (plan.update) this.store.saveEvent(plan.update);
+    else this.store.deleteEvent(id);
+  }
+
+  // ---------- 할 일 ----------
+  'todos.list'() { return this.store.listTodos(); }
+  'todos.save'(t: { id?: string; title: string; done?: boolean; dueDate?: string | null; anniversaryId?: string | null }) {
+    must(t.title?.trim(), '할 일을 입력해 주세요.');
+    if (t.dueDate) must(isValidDate(t.dueDate), '기한 날짜를 확인해 주세요.');
+    const id = t.id ?? newId('td_');
+    this.store.saveTodo({ id, title: t.title.trim(), done: !!t.done, dueDate: t.dueDate ?? null, anniversaryId: t.anniversaryId ?? null });
+    return id;
+  }
+  'todos.toggle'(id: string, done: boolean) {
+    const t = this.store.listTodos().find((x) => x.id === id);
+    must(t, '할 일을 찾을 수 없어요.');
+    this.store.saveTodo({ ...t!, done });
+  }
+  'todos.delete'(id: string) { this.store.deleteTodo(id); }
+
+  // ---------- 기념일 ----------
+  'anniv.list'() {
+    const today = this.today();
+    const todos = this.store.listTodos();
+    return this.store.listAnniversaries().map((a) => ({ ...a, dday: dday(a, today), next: nextAnniversary(a, today), prep: todos.filter((t) => t.anniversaryId === a.id) }));
+  }
+  'anniv.save'(a: { id?: string; title: string; month: number; day: number; offsetsDays: number[]; remindTime: string; note?: string }) {
+    must(a.title?.trim(), '기념일 이름을 입력해 주세요.');
+    must(a.month >= 1 && a.month <= 12, '월을 확인해 주세요.');
+    must(a.day >= 1 && a.day <= Number(anniversaryDateInYear({ month: a.month, day: 31 }, 2024).slice(8)), '일을 확인해 주세요.');
+    must(isValidTime(a.remindTime), '알림 시간을 확인해 주세요.');
+    must(a.offsetsDays.every((n) => Number.isInteger(n) && n >= 0 && n <= 60), '알림 시점을 확인해 주세요.');
+    const id = a.id ?? newId('an_');
+    this.store.saveAnniversary({ id, title: a.title.trim(), month: a.month, day: a.day, offsetsDays: [...new Set(a.offsetsDays)].sort((x, y) => y - x), remindTime: a.remindTime, note: a.note ?? '' });
+    return id;
+  }
+  'anniv.delete'(id: string) { this.store.deleteAnniversary(id); }
+
+  // ---------- 알림 ----------
+  'reminders.custom.create'(r: { title: string; body?: string; at: number; refKind?: string; refId?: string }) {
+    must(r.title?.trim(), '알림 제목을 입력해 주세요.');
+    must(Number.isFinite(r.at) && r.at > this.deps.now() - 60000, '알림 시각은 지금 이후여야 해요.');
+    const id = newId('rm_');
+    this.store.saveCustomReminder({ id, title: r.title.trim(), body: r.body ?? '', at: r.at, refKind: r.refKind ?? null, refId: r.refId ?? null });
+    return id;
+  }
+  'reminders.custom.list'() { return this.store.listCustomReminders().filter((r) => r.at > this.deps.now() - 86400000); }
+  'reminders.custom.delete'(id: string) { this.store.deleteCustomReminder(id); }
+  'reminders.log'() { return this.store.listReminderLog(this.deps.now() - 14 * 86400000); }
+  'reminders.markSeen'(keys: string[]) { this.store.markRemindersSeen(keys); }
+
+  // ---------- 몸 상태 ----------
+  'body.range'(from: DateStr, to: DateStr) {
+    return { weights: this.store.listWeights(from, to), checkins: this.store.listCheckins(from, to), workouts: this.store.listWorkoutDays(from, to) };
+  }
+  'body.setWeight'(date: DateStr, kg: number | null) {
+    must(isValidDate(date), '날짜를 확인해 주세요.');
+    if (kg != null) must(Number.isFinite(kg) && kg >= 20 && kg <= 300, '체중은 20~300kg 사이로 입력해 주세요.');
+    this.store.setWeight(date, kg);
+  }
+  'body.setCheckin'(c: Checkin) {
+    must(isValidDate(c.date), '날짜를 확인해 주세요.');
+    if (c.sleepHours != null) must(c.sleepHours >= 0 && c.sleepHours <= 24, '수면 시간을 확인해 주세요.');
+    for (const [v, lo, hi] of [[c.fatigue, 1, 5], [c.mood, 1, 5], [c.soreness, 0, 3]] as const) if (v != null) must(v >= lo && v <= hi, '값을 확인해 주세요.');
+    this.store.setCheckin(c);
+  }
+  'body.deleteCheckin'(date: DateStr) { this.store.deleteCheckin(date); }
+
+  // ---------- 운동 ----------
+  'workout.recommend'() {
+    const today = this.today();
+    const s = this.store.getSettings();
+    return recommend(s.profile, this.store.listCheckins(addDays(today, -3), today));
+  }
+  'routines.list'() { return this.store.listRoutines().map((r) => ({ ...r, estMinutes: estimateMinutes(r.items) })); }
+  'routines.save'(r: Omit<Routine, 'id'> & { id?: string }) {
+    must(r.name?.trim(), '루틴 이름을 입력해 주세요.');
+    must(r.items.length > 0, '동작을 하나 이상 넣어 주세요.');
+    must(r.items.every((i) => i.name.trim() && i.sets >= 1 && i.sets <= 20 && (i.reps != null || i.seconds != null)), '동작마다 이름·세트와 횟수 또는 시간을 입력해 주세요.');
+    must(r.days.every((d) => d >= 0 && d <= 6), '요일을 확인해 주세요.');
+    const id = r.id ?? newId('rt_');
+    this.store.saveRoutine({ ...r, id, name: r.name.trim() });
+    return id;
+  }
+  'routines.delete'(id: string) { this.store.deleteRoutine(id); }
+  private workoutForDate(date: DateStr) {
+    const wd = weekday(date);
+    const days = this.store.listWorkoutDays(date, date);
+    return this.store.listRoutines()
+      .filter((r) => r.active && (r.days.includes(wd) || days.some((d) => d.routineId === r.id)))
+      .map((r) => {
+        const d = days.find((x) => x.routineId === r.id);
+        const items = effectiveItems(r, d);
+        return { routine: r, status: (d?.status ?? 'planned') as DayStatus, items, rpe: d?.rpe ?? null, estMinutes: estimateMinutes(items) };
+      });
+  }
+  'workout.today'(date?: DateStr) { return this.workoutForDate(date ?? this.today()); }
+  /** 당일 조정. 루틴 원본은 바꾸지 않고 workout_days에만 기록한다. */
+  'workout.adjust'(date: DateStr, routineId: string, action: 'short' | 'rest' | 'done' | 'reset' | 'custom', opts: { rpe?: number | null; items?: ExerciseItem[] } = {}) {
+    const r = this.store.listRoutines().find((x) => x.id === routineId);
+    must(r, '루틴을 찾을 수 없어요.');
+    const prev = this.store.listWorkoutDays(date, date).find((d) => d.routineId === routineId);
+    if (action === 'reset') return this.store.clearWorkoutDay(date, routineId);
+    if (action === 'short') return this.store.setWorkoutDay({ date, routineId, status: 'short', itemsOverride: shortenItems(r!.items), rpe: null });
+    if (action === 'rest') return this.store.setWorkoutDay({ date, routineId, status: 'rest', itemsOverride: prev?.itemsOverride ?? null, rpe: null });
+    if (action === 'custom') return this.store.setWorkoutDay({ date, routineId, status: 'short', itemsOverride: opts.items ?? r!.items, rpe: null });
+    if (opts.rpe != null) must(opts.rpe >= 1 && opts.rpe <= 10, '체감 난이도는 1~10이에요.');
+    return this.store.setWorkoutDay({ date, routineId, status: 'done', itemsOverride: prev?.itemsOverride ?? null, rpe: opts.rpe ?? null });
+  }
+
+  // ---------- 식사 ----------
+  'meals.range'(from: DateStr, to: DateStr) {
+    return { meals: this.store.listMeals(from, to), plans: this.store.listMealPlans(from, to) };
+  }
+  'meals.save'(m: Omit<Meal, 'id'> & { id?: string }) {
+    must(isValidDate(m.date), '날짜를 확인해 주세요.');
+    must(m.skipped || m.name?.trim(), '음식 이름을 입력해 주세요.');
+    const id = m.id ?? newId('ml_');
+    this.store.saveMeal({ ...m, id, name: m.skipped ? (m.name?.trim() || '거름') : m.name.trim(), portion: m.portion ?? '', tags: m.skipped ? [] : m.tags ?? [] });
+    return id;
+  }
+  'meals.delete'(id: string) { this.store.deleteMeal(id); }
+  'meals.suggestTags'(name: string) { return suggestTags(name); }
+  'meals.feedback'() { return weeklyFeedback(this.store.listMeals(addDays(this.today(), -6), this.today()), this.today()); }
+  'mealPlans.save'(p: { id?: string; date: DateStr; slot: MealSlot; name: string; portion?: string }) {
+    must(isValidDate(p.date) && p.name?.trim(), '날짜와 메뉴를 입력해 주세요.');
+    const id = p.id ?? newId('mp_');
+    this.store.saveMealPlan({ id, date: p.date, slot: p.slot, name: p.name.trim(), portion: p.portion ?? '' });
+    return id;
+  }
+  'mealPlans.delete'(id: string) { this.store.deleteMealPlan(id); }
+  'favorites.list'() { return this.store.listFavorites(); }
+  'favorites.save'(f: { id?: string; name: string; slot: MealSlot | null; tags: string[] }) {
+    must(f.name?.trim(), '메뉴 이름을 입력해 주세요.');
+    const id = f.id ?? newId('fv_');
+    this.store.saveFavorite({ ...f, id, name: f.name.trim() });
+    return id;
+  }
+  'favorites.delete'(id: string) { this.store.deleteFavorite(id); }
+
+  // ---------- 게임 ----------
+  'games.list'() {
+    const sources = this.store.listSources();
+    return this.store.listGames().map((g) => ({ ...g, sources: sources.filter((s) => s.gameId === g.id) }));
+  }
+  'games.save'(g: { id?: string; name: string; officialUrl: string; enabled: boolean }) {
+    must(g.name?.trim(), '게임 이름을 입력해 주세요.');
+    must(isSafeHttpUrl(g.officialUrl), '공식 링크는 http(s) 주소여야 해요.');
+    const isNew = !g.id;
+    const id = g.id ?? newId('gm_');
+    this.store.tx(() => {
+      this.store.saveGame({ id, name: g.name.trim(), officialUrl: g.officialUrl.trim(), enabled: g.enabled });
+      // 새 게임은 공식 링크로 링크 모드 소스를 만든다. 지원 피드는 따로 추가한다.
+      if (isNew) this.store.saveSource({ id: newId('src_'), gameId: id, type: 'link', url: g.officialUrl.trim(), enabled: true, note: '사용자가 추가한 공식 링크' });
+    });
+    return id;
+  }
+  'games.delete'(id: string) { this.store.deleteGame(id); }
+  'sources.save'(s: { id?: string; gameId: string; type: SourceType; url: string; enabled: boolean; note?: string }) {
+    must(isSafeHttpUrl(s.url), '소스 주소는 http(s) 주소여야 해요.');
+    must(['rss', 'html-er', 'link'].includes(s.type), '지원하지 않는 소스 형식이에요.');
+    const id = s.id ?? newId('src_');
+    this.store.saveSource({ id, gameId: s.gameId, type: s.type, url: s.url.trim(), enabled: s.enabled, note: s.note ?? '' });
+    return id;
+  }
+  'sources.delete'(id: string) { this.store.deleteSource(id); }
+  async 'games.refresh'(sourceId?: string): Promise<SourceResult[]> {
+    const res = await collectAll(this.store, this.deps.fetchText, this.deps.now(), sourceId);
+    if (!sourceId) this.store.updateSettings({ lastGameRefreshAt: this.deps.now() });
+    return res;
+  }
+  'games.items'() {
+    const games = new Map(this.store.listGames().map((g) => [g.id, g]));
+    return sortItems(this.store.listGameItems(300), this.deps.now()).filter((i) => games.get(i.gameId)?.enabled).map((i) => ({ ...i, gameName: games.get(i.gameId)!.name }));
+  }
+  /** 수동 소식 등록. 원문 시각은 사용자가 확인해 입력한다. */
+  'games.addManual'(m: { gameId: string; title: string; url?: string | null; summary?: string; startsAt?: number | null; endsAt?: number | null }) {
+    must(m.title?.trim(), '제목을 입력해 주세요.');
+    if (m.url) must(isSafeHttpUrl(m.url), '원문 링크는 http(s) 주소여야 해요.');
+    const norm = normalizeUrl(m.url ?? null);
+    const item: GameItem = {
+      id: newId('gi_'), sourceId: null, gameId: m.gameId, extId: null, normUrl: norm, url: norm ? m.url!.trim() : null, title: m.title.trim(), summary: (m.summary ?? '').trim(),
+      category: classify(m.title), publishedAt: this.deps.now(), startsAt: m.startsAt ?? null, endsAt: m.endsAt ?? null, timeText: null, manual: true, fetchedAt: this.deps.now(),
+    };
+    const n = this.store.insertGameItems([item]);
+    must(n > 0, '같은 원문 링크의 소식이 이미 있어요.');
+    return item.id;
+  }
+  'games.hideItem'(id: string) {
+    const it = this.store.getGameItem(id);
+    if (it?.manual) this.store.deleteGameItem(id); else this.store.hideGameItem(id);
+  }
+  'games.parseTimes'(text: string) { return parseEventTimes(text); }
+  /** 게임 소식을 일정으로. 날짜·시간은 사용자가 확인한 값을 받는다. */
+  'games.toEvent'(itemId: string, e: { title: string; date: DateStr; time: string | null; remindOffsets: number[] }) {
+    const it = this.store.getGameItem(itemId);
+    must(it, '소식을 찾을 수 없어요.');
+    return this['events.create']({ title: e.title, date: e.date, time: e.time, durationMin: 30, note: it!.url ?? '', recur: 'none', recurUntil: null, remindOffsets: e.remindOffsets, gameItemId: itemId });
+  }
+}
+
+export type ApiMethod = Exclude<keyof DuruApi, 'store' | 'constructor'>;

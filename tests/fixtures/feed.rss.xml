@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>테스트 게임 소식</title>
+<item><title>겨울 출석 이벤트 안내</title><link>https://example.com/news/101?utm_source=rss</link><guid>101</guid>
+<pubDate>Tue, 01 Dec 2026 02:00:00 GMT</pubDate>
+<description><![CDATA[<p>이벤트 기간: 2026.12.01 11:00 ~ 12.15 23:59 (KST)</p><script>bad()</script>]]></description></item>
+<item><title>12월 업데이트 점검</title><link>https://example.com/news/102</link><guid>102</guid>
+<pubDate>Wed, 02 Dec 2026 01:00:00 GMT</pubDate><description>점검은 12월 3일 오전 10시부터 진행됩니다.</description></item>
+</channel></rss>

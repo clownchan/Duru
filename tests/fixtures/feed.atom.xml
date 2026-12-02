@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom 소식</title>
+<entry><id>tag:example.com,2026:201</id><title>신규 캐릭터 쇼케이스 방송</title><link rel="alternate" href="https://example.com/a/201/"/>
+<published>2026-12-01T10:00:00Z</published><summary>방송은 2026년 12월 5일 오후 8시 (UTC+9) 시작합니다.</summary></entry>
+</feed>
