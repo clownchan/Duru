@@ -16,7 +16,7 @@ export function useBriefingAction() {
     switch (t) {
       case 'event.add': return openModal({ kind: 'event' });
       case 'checkin': return openModal({ kind: 'checkin' });
-      case 'meal.add': return openModal({ kind: 'meal' });
+      case 'meal.add': return openModal({ kind: 'foodPick' });
       case 'workout': return navigate('workout');
       case 'todo.focus': return document.getElementById('todo-quick')?.focus();
       case 'games': return navigate('games');
@@ -156,8 +156,15 @@ export function Today() {
           <div className="card">
             <div className="card-head"><Icon.bowl className="icon" /><div><h4>식단</h4>
               <div className="card-sub">{mealsBySlot.length ? mealsBySlot.map((x) => `${SLOT_LABEL[x.s]} – ${x.items.map((m) => m.skipped ? '거름' : m.name).join(', ')}`).join(' / ') : '아직 기록이 없어요'}</div></div>
-              <span className="spacer" /><button className="btn small" onClick={() => openModal({ kind: 'meal' })}>기록</button>
+              <span className="spacer" /><button className="btn small" onClick={() => openModal({ kind: 'foodPick' })}>기록</button>
             </div>
+            {data.meals.some((m) => !m.skipped) && <div className="card-sub mt">{(() => {
+              const eaten = data.meals.filter((m) => !m.skipped);
+              const kcal = eaten.reduce((a, m) => a + (m.nutrition?.kcal ?? 0), 0);
+              const unk = eaten.filter((m) => m.nutrition?.kcal == null).length;
+              const t = data.settings.calorieTarget;
+              return `확인된 열량 ${kcal.toLocaleString()}kcal${t ? ` / 목표 ${t.min.toLocaleString()}~${t.max.toLocaleString()}` : ''}${unk ? ` · 미확인 ${unk}개` : ''}`;
+            })()}</div>}
             {tomorrowPlans.length > 0 && <div className="card-sub mt">내일 계획: {tomorrowPlans.map((p) => `${SLOT_LABEL[p.slot]} ${p.name}`).join(', ')}</div>}
             <div className="card-actions"><button className="btn small ghost" onClick={() => openModal({ kind: 'meal', props: { plan: true } })}>내일 식사 계획</button><button className="btn small ghost" onClick={() => navigate('diet')}>식단 보기</button></div>
           </div>

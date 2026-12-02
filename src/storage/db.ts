@@ -575,6 +575,7 @@ export class Store {
     const like = `%${k.replace(/[%_]/g, '')}%`;
     return this.all(`SELECT * FROM foods WHERE search LIKE ? ORDER BY CASE WHEN search LIKE ? THEN 0 ELSE 1 END, dataset='manual' DESC, length(name), name LIMIT ?`, [like, `${k}%`, limit]).map((r) => this.mapFood(r));
   }
+  listManualFoods(): Food[] { return this.all(`SELECT * FROM foods WHERE dataset='manual' ORDER BY name`).map((r) => this.mapFood(r)); }
   listFavoriteFoods(): Food[] {
     return this.all('SELECT f.* FROM food_favorites v JOIN foods f ON f.key=v.food_key ORDER BY v.created_at DESC').map((r) => this.mapFood(r));
   }

@@ -273,6 +273,7 @@ export class DuruApi {
     return this.store.searchFoods(q).map((f) => ({ ...f, favorite: favs.has(f.key) }));
   }
   'foods.get'(key: string) { return this.store.getFood(key); }
+  'foods.listManual'() { return this.store.listManualFoods().map((f) => ({ ...f, favorite: false })); }
   'foods.lists'() {
     const fav = this.store.listFavoriteFoods();
     const keys = new Set(fav.map((f) => f.key));

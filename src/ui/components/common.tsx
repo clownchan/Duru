@@ -18,6 +18,8 @@ export interface Ctx {
 }
 
 export const AppCtx = createContext<Ctx>(null as any);
+/** 겹친 대화상자 중 맨 위인지(아래 것은 숨긴 채 상태만 유지) */
+export const ModalTopCtx = createContext(true);
 export const useApp = () => useContext(AppCtx);
 
 /** 데이터 조회 훅: 변경 알림(version)이 오면 다시 읽는다. */
@@ -52,11 +54,15 @@ export function useAction() {
 
 export function Modal({ title, children, foot, onClose, wide }: { title: string; children: ReactNode; foot?: ReactNode; onClose: () => void; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  const isTop = useContext(ModalTopCtx);
+  const topRef = useRef(isTop);
+  topRef.current = isTop;
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     const first = ref.current?.querySelector<HTMLElement>('input, select, textarea, button:not(.modal-x)');
     first?.focus();
     const onKey = (e: KeyboardEvent) => {
+      if (!topRef.current) return;
       if (e.key === 'Escape') { e.stopPropagation(); onClose(); }
       if (e.key === 'Tab' && ref.current) {
         const f = [...ref.current.querySelectorAll<HTMLElement>('input, select, textarea, button, a[href], [tabindex="0"]')].filter((x) => !x.hasAttribute('disabled'));

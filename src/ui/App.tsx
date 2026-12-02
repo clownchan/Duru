@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { call, callMain } from './api';
-import { AppCtx, Ctx, Icon, ModalSpec, PlanTab, View } from './components/common';
+import { AppCtx, Ctx, Icon, ModalSpec, ModalTopCtx, PlanTab, View } from './components/common';
 import { useModalRenderer } from './components/forms';
 import { Today } from './views/Today';
 import { Calendar } from './views/Calendar';
@@ -39,7 +39,7 @@ export function App() {
   const handleTarget = useCallback((t: string) => {
     if (t === 'event.add') openModal({ kind: 'event' });
     else if (t === 'checkin') openModal({ kind: 'checkin' });
-    else if (t === 'meal.add') openModal({ kind: 'meal' });
+    else if (t === 'meal.add') openModal({ kind: 'foodPick' });
     else if (t === 'anniv') navigate('calendar', 'anniv');
     else if (t === 'plan') navigate('calendar');
     else if (ALL_NAV.some(([v]) => v === t)) navigate(t as View);
@@ -63,15 +63,13 @@ export function App() {
       if (modals.length) return;
       if (e.altKey && /^[1-7]$/.test(e.key)) { e.preventDefault(); navigate(ALL_NAV[+e.key - 1][0]); }
       else if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); openModal({ kind: 'event' }); }
-      else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'm') { e.preventDefault(); openModal({ kind: 'meal' }); }
+      else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'm') { e.preventDefault(); openModal({ kind: 'foodPick' }); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [modals.length, navigate, openModal]);
 
   const ctx = useMemo<Ctx>(() => ({ version, refresh, openModal, closeModal, closeAllModals, toast, navigate, character, reduceMotion }), [version, refresh, openModal, closeModal, closeAllModals, toast, navigate, character, reduceMotion]);
-  const top = modals[modals.length - 1];
-  const TopModal = top ? renderers[top.kind] : null;
 
   return (
     <AppCtx.Provider value={ctx}>
@@ -112,7 +110,11 @@ export function App() {
           {view === 'games' && <GamesScreen tab={subTab.games ?? ''} setTab={setTabFor('games')} />}
         </main>
       </div>
-      {TopModal && <TopModal key={modals.length} {...(top!.props ?? {})} />}
+      {modals.map((m, i) => {
+        const M = renderers[m.kind];
+        const isTop = i === modals.length - 1;
+        return M ? <ModalTopCtx.Provider key={i} value={isTop}><div hidden={!isTop}><M {...(m.props ?? {})} /></div></ModalTopCtx.Provider> : null;
+      })}
       <div className="toast-wrap" role="status" aria-live="polite">
         {toasts.map((t) => <div key={t.id} className={`toast${t.err ? ' err' : ''}`}>{t.msg}</div>)}
       </div>

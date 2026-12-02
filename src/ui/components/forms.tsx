@@ -573,11 +573,13 @@ export function InboxModal({ items }: { items: { key: string; title: string; bod
   );
 }
 
+import { FoodDbModal, FoodPicker, ManualFoodForm } from './dietForms';
+
 export function useModalRenderer() {
   return useMemo(() => ({
     event: EventForm, todo: TodoForm, anniv: AnnivForm, checkin: CheckinForm, meal: MealForm, reminder: ReminderForm, routine: RoutineForm,
     recommend: RecommendModal, workoutDone: WorkoutDoneForm, onboarding: Onboarding, game: GameForm, source: SourceForm, manualNews: ManualNewsForm,
-    gameToEvent: GameToEventForm, inbox: InboxModal,
+    gameToEvent: GameToEventForm, inbox: InboxModal, foodPick: FoodPicker, manualFood: ManualFoodForm, foodDb: FoodDbModal,
   } as Record<string, (p: any) => JSX.Element | null>), []);
 }
 

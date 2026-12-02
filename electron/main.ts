@@ -5,6 +5,7 @@ import path from 'node:path';
 import initSqlJs, { SqlJsStatic } from 'sql.js';
 import { DuruApi, ValidationError } from '../src/services/api';
 import { SCHEMA_VERSION, Store } from '../src/storage/db';
+import { decodeKorean } from '../src/domain/foodImport';
 import { defaultFetch } from '../src/services/collector';
 import { runScan, ReminderSlot } from '../src/domain/reminders';
 import { kstDate, kstToEpoch } from '../src/domain/dates';
@@ -226,6 +227,15 @@ const MAIN_ONLY: Record<string, (...a: any[]) => any> = {
   },
   'app.scanNow': () => tick(),
   'games.refreshAll': async () => { await refreshGames(true); return api.store.listSources(); },
+  /** 식약처 식품영양성분 파일(CSV/JSON)을 골라 로컬 검색 색인으로 가져온다. 파일은 이 PC 안에서만 읽는다. */
+  'foods.importFile': async () => {
+    const r = await dialog.showOpenDialog(win!, { title: '식품영양성분 파일 가져오기', properties: ['openFile'], filters: [{ name: '식품영양성분 표준데이터 (CSV, JSON)', extensions: ['csv', 'json'] }] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const file = r.filePaths[0];
+    if (fs.statSync(file).size > 300 * 1024 * 1024) throw new ValidationError('파일이 너무 커요(300MB 초과).');
+    const { text, encoding } = decodeKorean(fs.readFileSync(file));
+    return api['foods.import'](text, path.basename(file), encoding);
+  },
   'backup.export': async () => {
     const r = await dialog.showSaveDialog(win!, { title: '백업 저장', defaultPath: `duru-backup-${kstDate(Date.now())}.sqlite`, filters: [{ name: 'Duru 백업', extensions: ['sqlite'] }] });
     if (r.canceled || !r.filePath) return null;
@@ -256,7 +266,7 @@ function restoreFrom(file: string) {
 }
 
 /** 읽기 전용 호출은 변경 알림을 보내지 않는다(화면 재조회 루프 방지). */
-const READ_ONLY = /(\.(get|list|range|items|feedback|recommend|suggestTags|parseTimes|info|character|log|today))$/;
+const READ_ONLY = /(\.(get|list|lists|range|items|feedback|recommend|suggestTags|parseTimes|info|character|log|today|search|status|energy|day|week|now|aiStatus))$/;
 
 function setupIpc() {
   ipcMain.handle('duru:call', async (_e, method: string, args: unknown[]) => {
