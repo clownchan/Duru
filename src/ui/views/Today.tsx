@@ -163,7 +163,7 @@ export function Today() {
               const kcal = eaten.reduce((a, m) => a + (m.nutrition?.kcal ?? 0), 0);
               const unk = eaten.filter((m) => m.nutrition?.kcal == null).length;
               const t = data.settings.calorieTarget;
-              return `확인된 열량 ${kcal.toLocaleString()}kcal${t ? ` / 목표 ${t.min.toLocaleString()}~${t.max.toLocaleString()}` : ''}${unk ? ` · 미확인 ${unk}개` : ''}`;
+              return `확인된 열량 ${kcal.toLocaleString()}kcal${t ? ` / 목표 ${t.min.toLocaleString()}~${t.max.toLocaleString()}` : ''}${unk ? ` · 정보 없음 ${unk}개` : ''}`;
             })()}</div>}
             {tomorrowPlans.length > 0 && <div className="card-sub mt">내일 계획: {tomorrowPlans.map((p) => `${SLOT_LABEL[p.slot]} ${p.name}`).join(', ')}</div>}
             <div className="card-actions"><button className="btn small ghost" onClick={() => openModal({ kind: 'meal', props: { plan: true } })}>내일 식사 계획</button><button className="btn small ghost" onClick={() => navigate('diet')}>식단 보기</button></div>

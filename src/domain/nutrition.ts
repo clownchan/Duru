@@ -7,8 +7,8 @@ import { DateStr, dateRange } from './dates';
  */
 
 export interface Food {
-  key: string; // dataset:code (예: mfds:D101-..., manual:<id>)
-  dataset: 'mfds' | 'manual';
+  key: string; // dataset:code (예: kfind:D101-..., mfds:D101-..., manual:<id>)
+  dataset: FoodDataset;
   code: string;
   name: string;
   maker: string; // 업체명 또는 출처명
@@ -26,7 +26,18 @@ export interface Food {
   sodium: number | null; // mg
   sourceName: string; // 출처명
   dataDate: string; // 데이터생성일자/기준일자
+  /** 식약처 K-FIND 자료의 구분(데이터구분명: 음식·가공식품 등). 직접 입력은 없음. */
+  kind?: string;
+  /** 음식 DB의 식품기원명(가정식·외식·급식 등). 같은 이름을 구분하는 데 쓴다. */
+  origin?: string;
+  /** 총내용량(가공식품) 또는 식품중량(음식) 원문과, 기준량과 같은 단위로 확인된 숫자 */
+  totalLabel?: string;
+  totalAmount?: number | null;
 }
+
+export type FoodDataset = 'kfind' | 'mfds' | 'manual';
+/** 양 입력 방식: 직접 g·mL / 1회 섭취참고량 배수 / 총내용량(1개·1봉) 배수 */
+export type AmountMode = 'g' | 'serving' | 'total';
 
 export type NutrientKey = 'kcal' | 'carb' | 'protein' | 'fat';
 export const NUTRIENTS: { key: NutrientKey; label: string; unit: string }[] = [
@@ -38,7 +49,7 @@ export const NUTRIENTS: { key: NutrientKey; label: string; unit: string }[] = [
 
 /** 식사 기록에 남기는 스냅샷: 기록 당시 값·양·출처. 이후 DB가 바뀌어도 기록은 그대로다. */
 export interface NutritionSnapshot {
-  source: 'mfds' | 'manual';
+  source: FoodDataset;
   foodKey: string | null;
   foodName: string;
   sourceName: string; // 예: '식품의약품안전처 식품영양성분DB(2026-12-01)', '직접 입력(제품 라벨)'
@@ -48,6 +59,16 @@ export interface NutritionSnapshot {
   servings: number | null; // 1회 참고량 배수로 입력했을 때
   servingLabel: string;
   kcal: number | null; carb: number | null; protein: number | null; fat: number | null; // 먹은 양 기준 값
+  /** 이하 0.4.0부터: 기록 당시 자료 정보(공식 DB가 바뀌어도 기록은 이 값으로 남는다) */
+  mode?: AmountMode;
+  totals?: number | null; // 총내용량 배수로 입력했을 때
+  kind?: string; // 음식·가공식품·직접 입력
+  maker?: string;
+  origin?: string;
+  code?: string;
+  dataDate?: string;
+  /** 기록 당시 기준량 값(기준량당) */
+  basis?: { amount: number | null; unit: 'g' | 'ml' | null; kcal: number | null; carb: number | null; protein: number | null; fat: number | null };
 }
 
 /** '100g', '100 ml', '1회 제공량(30g)' 같은 원문에서 숫자와 단위 */
@@ -74,14 +95,18 @@ export function scaleNutrients(food: Pick<Food, NutrientKey | 'basisAmount'>, am
   return out;
 }
 
-/** 입력 모드: g(ml) 직접 또는 1회 참고량 배수 → 실제 양 */
-export function amountFromInput(food: Pick<Food, 'servingAmount'>, mode: 'g' | 'serving', value: number): number | null {
+/** 입력 모드: g(ml) 직접, 1회 참고량 배수, 총내용량 배수 → 실제 양. 중량·부피를 모르면 환산하지 않는다(null). */
+export function amountFromInput(food: Pick<Food, 'servingAmount'> & { totalAmount?: number | null }, mode: AmountMode, value: number): number | null {
   if (!(value > 0)) return null;
   if (mode === 'g') return value;
+  if (mode === 'total') return food.totalAmount ? round1(food.totalAmount * value) : null;
   return food.servingAmount ? round1(food.servingAmount * value) : null;
 }
 
-export function makeSnapshot(food: Food, mode: 'g' | 'serving', value: number): NutritionSnapshot {
+/** 'g 입력' 단위 표기: 기준량 단위(mL면 mL) */
+export const unitLabel = (u: 'g' | 'ml' | null | undefined) => (u === 'ml' ? 'mL' : 'g');
+
+export function makeSnapshot(food: Food, mode: AmountMode, value: number): NutritionSnapshot {
   const amount = amountFromInput(food, mode, value);
   return {
     source: food.dataset,
@@ -94,6 +119,14 @@ export function makeSnapshot(food: Food, mode: 'g' | 'serving', value: number): 
     servings: mode === 'serving' ? value : null,
     servingLabel: food.servingLabel,
     ...scaleNutrients(food, amount),
+    mode,
+    totals: mode === 'total' ? value : null,
+    kind: food.kind ?? (food.dataset === 'manual' ? '직접 입력' : ''),
+    maker: food.maker,
+    origin: food.origin ?? '',
+    code: food.code,
+    dataDate: food.dataDate,
+    basis: { amount: food.basisAmount, unit: food.basisUnit, kcal: food.kcal, carb: food.carb, protein: food.protein, fat: food.fat },
   };
 }
 

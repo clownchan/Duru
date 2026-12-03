@@ -382,3 +382,9 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
 @media (max-width: 760px) { .ex-items { columns: 1; } }
 .reasons { margin: 4px 0; padding-left: 20px; font-size: 13.5px; }
 .reasons li { margin-bottom: 3px; }
+/* 식품 DB 가져오기 진행률·결과 (0.4.0) */
+.progress { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin: 6px 0; }
+.progress span { display: block; height: 100%; background: var(--navy); transition: width .3s; }
+ul.plain { margin: 4px 0 8px; padding-left: 18px; }
+.picker-item .chip.kind { font-size: 11px; padding: 0 6px; }
+.day-preview { margin-top: 6px; border-top: 1px dashed var(--line); padding-top: 6px; }

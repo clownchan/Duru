@@ -620,6 +620,14 @@ export class Store {
   setFoodFavorite(key: string, on: boolean) {
     this.tx(() => on ? this.run('INSERT OR IGNORE INTO food_favorites(food_key, created_at) VALUES (?,?)', [key, Date.now()]) : this.run('DELETE FROM food_favorites WHERE food_key=?', [key]));
   }
+  favoriteFoodKeys(): string[] { return this.all('SELECT food_key FROM food_favorites ORDER BY created_at DESC').map((r) => r.food_key); }
+  /** 최근 기록한 식품 키(스냅샷의 foodKey 기준) */
+  recentFoodKeys(limit = 12): string[] {
+    const rows = this.all(`SELECT nutrition FROM meals WHERE nutrition IS NOT NULL ORDER BY date DESC, created_at DESC LIMIT 200`);
+    const keys: string[] = [];
+    for (const r of rows) { const k = P<NutritionSnapshot | null>(r.nutrition, null)?.foodKey; if (k && !keys.includes(k)) keys.push(k); if (keys.length >= limit) break; }
+    return keys;
+  }
   /** 최근 기록한 식품(스냅샷의 foodKey 기준, 아직 색인에 남아 있는 것만) */
   recentFoods(limit = 12): Food[] {
     const rows = this.all(`SELECT nutrition FROM meals WHERE nutrition IS NOT NULL ORDER BY date DESC, created_at DESC LIMIT 200`);

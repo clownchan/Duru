@@ -57,7 +57,7 @@ function DayTab({ goGoal }: { goGoal: () => void }) {
             <div className="card meal-slot" key={s}>
               <div className="card-head">
                 <h4>{SLOT_LABEL[s]}</h4>
-                <span className="card-sub">{ms.length ? `${kcal ? `확인된 ${kcal}kcal` : ''}${unk ? `${kcal ? ' · ' : ''}미확인 ${unk}개` : ''}` : '기록 없음'}</span>
+                <span className="card-sub">{ms.length ? `${kcal ? `확인된 ${kcal}kcal` : ''}${unk ? `${kcal ? ' · ' : ''}정보 없음 ${unk}개` : ''}` : '기록 없음'}</span>
                 <span className="spacer" />
                 <button className="btn small" onClick={() => openModal({ kind: 'foodPick', props: { date, slot: s } })} aria-label={`${SLOT_LABEL[s]}에 음식 추가`}>+ 추가</button>
               </div>
@@ -67,8 +67,8 @@ function DayTab({ goGoal }: { goGoal: () => void }) {
                     <li key={m.id}>
                       <div className="grow">
                         <div>{m.skipped ? <span className="chip">거름</span> : m.name} {m.portion && <span className="meta">{m.portion}</span>}</div>
-                        {!m.skipped && (m.nutrition ? <div className="meta"><NutrientLine v={m.nutrition} compact /> · {m.nutrition.basisLabel} 기준 · {m.nutrition.sourceName}</div>
-                          : <div className="meta"><span className="chip warn">영양 미확인</span> 이름만 기록됨</div>)}
+                        {!m.skipped && (m.nutrition ? <div className="meta"><NutrientLine v={m.nutrition} compact /> · {m.nutrition.basisLabel} 기준 · {m.nutrition.sourceName}{m.nutrition.maker ? ` · ${m.nutrition.maker}` : ''}</div>
+                          : <div className="meta"><span className="chip warn">영양 정보 없음</span> 이름만 기록됨</div>)}
                       </div>
                       <button className="btn ghost small" onClick={() => openMeal(m)} aria-label={`${m.name} 수정`}>수정</button>
                       {!m.skipped && !m.nutrition && <button className="btn ghost small" onClick={() => openModal({ kind: 'foodPick', props: { date: m.date, slot: m.slot, replaceId: m.id, name: m.name } })}>영양 넣기</button>}
@@ -113,7 +113,7 @@ function EnergyCard({ date, sum, unknownItems, goGoal }: { date: string; sum: { 
       </dl>
       {t && sum && sum.items > 0 && <Bar value={total} min={t.min} max={t.max} />}
       {status && <p className={`status-line s-${status}`}><span className="sym">{status === 'below' ? '▽' : status === 'above' ? '▲' : '●'}</span> {STATUS_TEXT[status]}{unknownItems ? ' (확인된 값 기준)' : ''}</p>}
-      {unknownItems > 0 && <p className="warn-text">영양값이 미확인인 기록 {unknownItems}개는 합계에 들어가지 않았어요. 실제 섭취는 더 많을 수 있어요.</p>}
+      {unknownItems > 0 && <p className="warn-text">영양값이 정보 없음인 기록 {unknownItems}개는 합계에 들어가지 않았어요. 실제 섭취는 더 많을 수 있어요.</p>}
       {sum && sum.items > 0 && <div className="mt"><NutrientLine v={sum.totals} macrosOnly /></div>}
       {x && !x.estimate.ok && (
         <p className="hint mt">{x.estimate.missing.length ? `추정에 필요한 정보가 없어요: ${x.estimate.missing.join(', ')}.` : x.estimate.hold}
@@ -153,7 +153,7 @@ function WeekTab() {
                 <td className="num">{x.meals ? `${x.totals.carb}g` : '—'}</td>
                 <td className="num">{x.meals ? `${x.totals.protein}g` : '—'}</td>
                 <td className="num">{x.meals ? `${x.totals.fat}g` : '—'}</td>
-                <td>{!x.meals ? <span className="meta">기록 없음</span> : x.complete ? <span className="chip">모두 확인</span> : <span className="chip warn">미확인 {x.unknownItems}</span>}</td>
+                <td>{!x.meals ? <span className="meta">기록 없음</span> : x.complete ? <span className="chip">모두 확인</span> : <span className="chip warn">정보 없음 {x.unknownItems}</span>}</td>
               </tr>
             ))}
           </tbody>
@@ -278,8 +278,8 @@ function DbTab() {
           {q && manual.data?.length === 0 && <li className="empty">결과가 없어요.</li>}
           {manual.data?.map((f) => (
             <li key={f.key}>
-              <div className="grow"><div>{f.name} {f.dataset === 'manual' && <span className="chip">직접 입력</span>}</div>
-                <div className="meta">{f.basisAmount ? `${f.basisAmount}${f.basisUnit ?? 'g'}당` : '기준량 미확인'} · <NutrientLine v={f} compact />{f.servingAmount ? ` · 1회 참고량 ${f.servingAmount}${f.basisUnit ?? 'g'}` : ''}</div></div>
+              <div className="grow"><div>{f.name} <span className="chip">{f.kind || (f.dataset === 'manual' ? '직접 입력' : '공식 자료')}</span>{[f.maker, f.origin].filter(Boolean).map((x) => <span key={x} className="meta"> {x}</span>)}</div>
+                <div className="meta">{f.basisAmount ? `${f.basisAmount}${f.basisUnit ?? 'g'}당` : '기준량 정보 없음'} · <NutrientLine v={f} compact />{f.servingAmount ? ` · 1회 참고량 ${f.servingAmount}${f.basisUnit ?? 'g'}` : ''}</div></div>
               {f.dataset === 'manual' && <>
                 <button className="btn ghost small" onClick={() => openModal({ kind: 'manualFood', props: { food: f } })}>수정</button>
                 <button className="btn ghost small" onClick={() => act(() => call('foods.deleteManual', f.key), '지웠어요. 지난 기록의 값은 그대로예요.')}>삭제</button>

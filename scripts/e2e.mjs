@@ -74,7 +74,7 @@ const kst = (ms) => { const d = new Date(ms + 9 * 3600e3); const p = (n) => Stri
     check('이전 DB: 옛 식사 기록은 영양 미확인', d.meals.length === 1 && d.meals[0].nutrition === null && d.unknownItems === 1);
     await o.win.locator('.sidebar').getByRole('button', { name: '식단', exact: true }).click();
     await o.win.locator('input[type=date]').first().fill('2026-11-30');
-    await o.win.getByText('영양 미확인').first().waitFor();
+    await o.win.getByText('영양 정보 없음').first().waitFor();
     await shot(o.win, '00-migrated-diet');
   } catch (e) { check('이전 DB 확인 예외', false, String(e?.stack ?? e)); }
   finally { await o.app.evaluate(({ app }) => { app.emit('before-quit'); app.quit(); }).catch(() => {}); await o.app.close().catch(() => {}); }
@@ -159,7 +159,7 @@ try {
 
   // 7. 식사 기록 + 태그 제안 확인
   await win.keyboard.press('Control+Shift+M');
-  await win.getByRole('button', { name: '이름만 기록(영양 미확인)' }).click();
+  await win.getByRole('button', { name: '이름만 기록(영양 정보 없음)' }).click();
   await win.getByLabel('음식').fill('치킨 배달');
   await win.getByText('제안:').waitFor();
   await shot(win, '07-meal-form');
@@ -251,7 +251,7 @@ try {
   await win.getByRole('tab', { name: '식품 DB' }).click();
   await win.getByRole('button', { name: '파일 가져오기' }).first().click();
   await win.getByRole('dialog').getByRole('button', { name: '파일 가져오기' }).click();
-  await win.getByText(/식품 3개를 가져왔어요/).waitFor();
+  await win.getByText(/3개를 가져왔어요/).waitFor();
   check('식품 파일(공식 머리글 CSV) 가져오기', true);
   await win.keyboard.press('Escape');
   await win.getByRole('tab', { name: '하루 기록' }).click();

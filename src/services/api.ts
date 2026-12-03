@@ -12,6 +12,7 @@ import { CalendarEvent, EditScope, EventPatch, expandEvents, planDelete, planEdi
 import { RecentWorkout, suggestNow, typeOfItems } from '../domain/workout';
 import { Checkin, effectiveItems, ExerciseItem, recommend, Routine, shortenItems, estimateMinutes, DayStatus } from '../domain/workout';
 import { AppSettings, newId, Store } from '../storage/db';
+import type { FoodCatalog } from '../catalog/catalog';
 import { collectAll, FetchText, SourceResult } from './collector';
 
 export class ValidationError extends Error {}
@@ -23,10 +24,29 @@ export interface ApiDeps {
   /** 설정된 AI 요약 제공자(키가 없으면 null). 메인 프로세스가 OS 보안 저장소의 키로 만든다. */
   summarizer?: () => Summarizer | null;
   hasAiKey?: () => boolean;
+  /** 식약처 음식·가공식품 카탈로그(별도 파일). 아직 가져오지 않았으면 null. */
+  catalog?: () => FoodCatalog | null;
+}
+
+export type FoodRow = Food & { favorite?: boolean; sameCount?: number };
+
+/** 이름·브랜드·기준량·영양값·1회량·총내용량이 모두 같은 항목은 하나로 묶는다(자료에 같은 제품이 여러 번 등록된 경우). */
+function groupSame(list: Food[]): (Food & { sameCount: number })[] {
+  const out: (Food & { sameCount: number })[] = [];
+  const idx = new Map<string, number>();
+  for (const f of list) {
+    const sig = f.dataset === 'manual' ? f.key : [f.dataset, f.kind, f.name, f.maker, f.origin, f.basisLabel, f.kcal, f.carb, f.protein, f.fat, f.servingLabel, f.totalLabel].join('|');
+    const i = idx.get(sig);
+    if (i == null) { idx.set(sig, out.length); out.push({ ...f, sameCount: 1 }); continue; }
+    const cur = out[i];
+    // 같은 값이면 더 최근 자료를 대표로 보여 준다
+    out[i] = { ...((f.dataDate || '') > (cur.dataDate || '') ? f : cur), sameCount: cur.sameCount + 1 };
+  }
+  return out;
 }
 
 function validateSnapshot(n: NutritionSnapshot) {
-  must(n.source === 'mfds' || n.source === 'manual', '영양 출처를 확인해 주세요.');
+  must(n.source === 'kfind' || n.source === 'mfds' || n.source === 'manual', '영양 출처를 확인해 주세요.');
   if (n.amount != null) must(Number.isFinite(n.amount) && n.amount > 0 && n.amount <= 10000, '먹은 양을 확인해 주세요.');
   for (const k of ['kcal', 'carb', 'protein', 'fat'] as const) if (n[k] != null) must(Number.isFinite(n[k]!) && n[k]! >= 0 && n[k]! <= 50000, '영양값을 확인해 주세요.');
 }
@@ -312,9 +332,22 @@ export class DuruApi {
   // ---------- 식단 (v2) ----------
   'foods.status'() {
     const s = this.store.getSettings();
-    return { officialCount: this.store.countFoods('mfds'), manualCount: this.store.countFoods('manual'), foodDb: s.foodDb };
+    const cat = this.catalog();
+    return {
+      officialCount: this.store.countFoods('mfds') + (cat?.count() ?? 0),
+      legacyCount: this.store.countFoods('mfds'),
+      manualCount: this.store.countFoods('manual'),
+      foodDb: s.foodDb,
+      catalog: cat ? cat.imports() : [],
+    };
   }
-  /** 공식 파일 가져오기(파일 내용은 메인 프로세스가 읽어 넘긴다) */
+  private catalog(): FoodCatalog | null { return this.deps.catalog?.() ?? null; }
+  /** 키로 식품 찾기: 공식 카탈로그(kfind:) 또는 개인 DB(직접 입력·이전 CSV) */
+  private findFood(key: string): Food | null {
+    if (key.startsWith('kfind:')) return this.catalog()?.get(key) ?? null;
+    return this.store.getFood(key);
+  }
+  /** 이전 버전의 CSV/JSON 가져오기(개인 DB 안의 mfds 색인) */
   'foods.import'(text: string, fileName: string, encoding = 'utf-8') {
     const r = importFoodFile(text, fileName);
     must(!r.missingRequired.length, `필수 열을 찾지 못했어요: ${r.missingRequired.join(', ')}. 식약처 식품영양성분 표준데이터(CSV/JSON)인지 확인해 주세요.`);
@@ -324,18 +357,30 @@ export class DuruApi {
     this.store.updateSettings({ foodDb: { fileName, importedAt: this.deps.now(), count: r.foods.length, dataDate: dates[dates.length - 1] ?? '', encoding } });
     return { count: r.foods.length, skipped: r.skipped, columns: r.columns };
   }
-  'foods.search'(q: string) {
-    const favs = new Set(this.store.listFavoriteFoods().map((f) => f.key));
-    return this.store.searchFoods(q).map((f) => ({ ...f, favorite: favs.has(f.key) }));
+  /**
+   * 식단 입력 자동완성: 직접 입력한 식품 → 식약처 음식·가공식품(카탈로그) → 이전 CSV 색인 순으로 합친다.
+   * 값이 완전히 같은 중복 등록은 하나로 묶고 몇 건인지 알려 준다.
+   */
+  'foods.search'(q: string): FoodRow[] {
+    const favs = new Set(this.store.favoriteFoodKeys());
+    const local = this.store.searchFoods(q, 40);
+    const manual = local.filter((f) => f.dataset === 'manual');
+    const legacy = local.filter((f) => f.dataset !== 'manual');
+    const official = this.catalog()?.search(q, 60) ?? [];
+    return groupSame([...manual, ...official, ...legacy]).slice(0, 40).map((f) => ({ ...f, favorite: favs.has(f.key) }));
   }
-  'foods.get'(key: string) { return this.store.getFood(key); }
+  'foods.get'(key: string) { return this.findFood(key); }
   'foods.listManual'() { return this.store.listManualFoods().map((f) => ({ ...f, favorite: false })); }
   'foods.lists'() {
-    const fav = this.store.listFavoriteFoods();
-    const keys = new Set(fav.map((f) => f.key));
-    return { favorites: fav.map((f) => ({ ...f, favorite: true })), recent: this.store.recentFoods().map((f) => ({ ...f, favorite: keys.has(f.key) })) };
+    const favKeys = this.store.favoriteFoodKeys();
+    const keys = new Set(favKeys);
+    const resolve = (ks: string[]) => ks.map((k) => this.findFood(k)).filter((f): f is Food => !!f);
+    return {
+      favorites: resolve(favKeys).map((f) => ({ ...f, favorite: true })),
+      recent: resolve(this.store.recentFoodKeys()).map((f) => ({ ...f, favorite: keys.has(f.key) })),
+    };
   }
-  'foods.setFavorite'(key: string, on: boolean) { must(this.store.getFood(key), '식품을 찾을 수 없어요.'); this.store.setFoodFavorite(key, on); }
+  'foods.setFavorite'(key: string, on: boolean) { must(this.findFood(key), '식품을 찾을 수 없어요.'); this.store.setFoodFavorite(key, on); }
   /** 직접 입력(제품 라벨 등). 비운 값은 미확인으로 저장한다. */
   'foods.saveManual'(f: { key?: string; name: string; maker?: string; basisAmount: number; basisUnit: 'g' | 'ml'; servingAmount?: number | null; kcal: number | null; carb: number | null; protein: number | null; fat: number | null; note?: string }) {
     must(f.name?.trim(), '식품 이름을 입력해 주세요.');
