@@ -156,6 +156,132 @@ export const hoyoJsonAdapter: SourceAdapter = {
   },
 };
 
+// ---------- 공식 공지 화면 읽기(rendered) ----------
+// 스크립트로 목록을 그리는 공식 페이지는 앱이 화면에 보이지 않는 창으로 열고,
+// 다 그려진 뒤의 링크 목록만 꺼내 온다(electron/render.ts). 여기서는 그 결과(JSON)를 해석만 한다.
+
+export interface RenderedLink {
+  href: string; // 절대 주소
+  text: string; // 링크 안의 글자
+  ctx: string; // 링크가 들어 있는 줄(행) 전체의 글자
+  section: string; // 가장 가까운 상위 영역의 제목 글자
+}
+export interface RenderedSnapshot {
+  url: string;
+  text: string; // 화면 글자 앞부분(준비 중 화면 판별용)
+  links: RenderedLink[];
+}
+
+interface RenderedRule {
+  /** 공지 글 링크면 글 ID, 아니면 null */
+  idOf(u: URL): string | null;
+  /** 이 조건을 만족하는 링크만 공지로 본다(없으면 전부) */
+  keep?(l: RenderedLink): boolean;
+}
+
+const OFFICIAL_HINT = /(공지|업데이트|이벤트|점검|패치|notice|update|event)/i;
+
+/** 목록 페이지 주소에 맞는 '글 링크' 규칙 */
+export function renderedRule(pageUrl: string): RenderedRule {
+  const page = new URL(pageUrl);
+  const host = page.hostname.toLowerCase().replace(/^www\./, '');
+  const sameHost = (u: URL) => u.hostname.toLowerCase().replace(/^www\./, '') === host;
+  // 네이버 게임 라운지: /lounge/<라운지>/board/detail/<글번호>
+  const lounge = host === 'game.naver.com' ? page.pathname.match(/^\/lounge\/([^/]+)/i)?.[1] : undefined;
+  if (lounge) {
+    const re = new RegExp(`^/lounge/${lounge.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/board/detail/(\\d+)`, 'i');
+    const onHome = !/\/board\//i.test(page.pathname);
+    return {
+      idOf: (u) => (sameHost(u) ? u.pathname.match(re)?.[1] ?? null : null),
+      // 라운지 홈에는 이용자 글도 섞여 있어 공지·이벤트·업데이트 영역의 글만 남긴다.
+      keep: onHome ? (l) => OFFICIAL_HINT.test(l.section) || OFFICIAL_HINT.test(l.ctx.slice(0, 40)) : undefined,
+    };
+  }
+  // 넷마블 포럼: /<게임>/list/<게시판>/<쪽> → 글은 /<게임>/view/<게시판>/<글번호>
+  const nm = host === 'forum.netmarble.com' ? page.pathname.match(/^\/([^/]+)\/list\/(\d+)/i) : null;
+  if (nm) {
+    const re = new RegExp(`^/${nm[1]}/view/${nm[2]}/(\\d+)`, 'i');
+    return { idOf: (u) => (sameHost(u) ? u.pathname.match(re)?.[1] ?? null : null) };
+  }
+  // 그 밖(넥슨 공식 사이트 등): 같은 사이트, 같은 첫 경로(/news 등) 아래에서 번호가 붙은 글 주소
+  const first = page.pathname.split('/').filter(Boolean)[0] ?? '';
+  const listPath = page.pathname.replace(/\/+$/, '');
+  return {
+    idOf(u) {
+      if (!sameHost(u)) return null;
+      const path = u.pathname.replace(/\/+$/, '');
+      if (first && path.split('/').filter(Boolean)[0] !== first) return null;
+      const inPath = path.match(/\/(\d{2,})(?:\/[^/]*)?$/)?.[1];
+      if (inPath && path !== listPath) return inPath;
+      for (const [k, v] of u.searchParams) if (/^\d{2,}$/.test(v) && !/^(page|p|size|limit|offset)$/i.test(k)) return v;
+      return null;
+    },
+  };
+}
+
+const NOISE_LINE = /^(공지|필독|이벤트|업데이트|점검|new|n|hot|\d+|조회\s*\d+.*|댓글\s*\d+.*|좋아요\s*\d+.*|[\d.:\-/\s]+|\d+\s*(분|시간|일)\s*전)$/i;
+
+function splitLines(t: string): string[] {
+  return t.split(/\n+/).map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
+
+function findDate(t: string): number | null {
+  const m = t.match(/(20\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/) ?? t.match(/(?<!\d)(\d{2})\.(\d{2})\.(\d{2})(?!\d)/);
+  if (!m) return null;
+  const y = m[1].length === 2 ? 2000 + +m[1] : +m[1];
+  const mo = +m[2], d = +m[3];
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  return Date.UTC(y, mo - 1, d, 3); // 날짜만(12:00 KST)
+}
+
+export const renderedAdapter: SourceAdapter = {
+  type: 'rendered',
+  label: '공식 공지 화면 읽기',
+  auto: true,
+  parse(body, pageUrl) {
+    let snap: RenderedSnapshot;
+    try { snap = JSON.parse(body); } catch { throw new ParseError('화면 읽기 결과를 해석하지 못했어요.'); }
+    if (!snap || !Array.isArray(snap.links)) throw new ParseError('화면 읽기 결과가 비어 있어요.');
+    const rule = renderedRule(pageUrl);
+    const out: ParsedItem[] = [];
+    const byId = new Map<string, ParsedItem>();
+    let candidates = 0;
+    for (const l of snap.links) {
+      let u: URL;
+      try { u = new URL(l.href, pageUrl); } catch { continue; }
+      const id = rule.idOf(u);
+      if (!id) continue;
+      candidates++;
+      if (rule.keep && !rule.keep(l)) continue;
+      const lines = splitLines(String(l.text ?? ''));
+      const title = lines.filter((x) => !NOISE_LINE.test(x)).sort((a, b) => b.length - a.length)[0] ?? '';
+      const prev = byId.get(id);
+      if (prev) {
+        if (!prev.title && title) prev.title = title.slice(0, 200);
+        continue;
+      }
+      const ctx = String(l.ctx ?? '');
+      const rest = splitLines(ctx).filter((x) => x !== title && !NOISE_LINE.test(x)).join(' ');
+      const it: ParsedItem = {
+        extId: id,
+        url: u.toString(),
+        title: title.slice(0, 200),
+        excerpt: rest.slice(0, 300),
+        publishedAt: findDate(`${l.text}\n${ctx}`),
+      };
+      byId.set(id, it);
+      out.push(it);
+    }
+    const items = out.filter((i) => i.title).slice(0, 40);
+    if (!items.length) {
+      if (PREPARING.test(String(snap.text ?? '').slice(0, 5000))) throw new PreparingPageError('준비 중 화면이에요.');
+      if (candidates) throw new ParseError('글 링크는 찾았지만 공지로 볼 만한 항목이 없었어요. 페이지 구성이 바뀌었을 수 있어요.');
+      throw new ParseError('화면에서 공지 글 링크를 찾지 못했어요. 페이지 구성이 바뀌었을 수 있어요.');
+    }
+    return items;
+  },
+};
+
 export const linkAdapter: SourceAdapter = {
   type: 'link',
   label: '링크 모드(공식 페이지 열기·수동 등록)',
@@ -169,6 +295,7 @@ export const ADAPTERS: Record<SourceType, SourceAdapter> = {
   rss: rssAdapter,
   'html-er': eternalReturnAdapter,
   'hoyo-json': hoyoJsonAdapter,
+  rendered: renderedAdapter,
   link: linkAdapter,
 };
 

@@ -1,7 +1,7 @@
 // 게임 소식 정규화·시각 파싱·정렬·중복 제거. 네트워크와 저장은 다루지 않는다.
 import { KST_OFFSET_MS } from './dates';
 
-export type SourceType = 'rss' | 'html-er' | 'hoyo-json' | 'link';
+export type SourceType = 'rss' | 'html-er' | 'hoyo-json' | 'rendered' | 'link';
 export type SourceStatus = 'ok' | 'empty' | 'preparing' | 'network' | 'blocked' | 'parse' | 'link' | 'never';
 export type Category = 'event' | 'update' | 'broadcast' | 'other';
 

@@ -442,7 +442,7 @@ export class DuruApi {
   'games.delete'(id: string) { this.store.deleteGame(id); }
   'sources.save'(s: { id?: string; gameId: string; type: SourceType; url: string; enabled: boolean; note?: string }) {
     must(isSafeHttpUrl(s.url), '소스 주소는 http(s) 주소여야 해요.');
-    must(['rss', 'html-er', 'hoyo-json', 'link'].includes(s.type), '지원하지 않는 소스 형식이에요.');
+    must(['rss', 'html-er', 'hoyo-json', 'rendered', 'link'].includes(s.type), '지원하지 않는 소스 형식이에요.');
     const id = s.id ?? newId('src_');
     this.store.saveSource({ id, gameId: s.gameId, type: s.type, url: s.url.trim(), enabled: s.enabled, note: s.note ?? '' });
     return id;

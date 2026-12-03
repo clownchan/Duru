@@ -58,6 +58,11 @@ describe('0.1.0 → 0.2.0 데이터 이전', () => {
     expect(gl.map((g) => g.name)).toHaveLength(7);
     expect(gl.find((g) => g.id === 'hsr')!.sources.map((x) => x.id)).toEqual(expect.arrayContaining(['hsr-site', 'hsr-json'])); // 공식 목록 출처 추가
     expect(gl.find((g) => g.id === 'azur-promilia')!.officialUrl).toBe('https://azurpromilia.nexon.com/news/notice');
+    // 0.3.0: 링크 모드였던 4개 게임은 '공식 공지 화면 읽기'로 바뀐다
+    const src = (gid: string) => gl.find((g) => g.id === gid)!.sources;
+    for (const gid of ['nikke', 'trickcal', 'azur-promilia', 'mongil-stardive']) expect(src(gid).map((x) => x.type)).toEqual(['rendered']);
+    expect(src('nikke')[0].url).toBe('https://game.naver.com/lounge/nikke/home');
+    expect(gl.find((g) => g.id === 'nikke')!.officialUrl).toBe('https://game.naver.com/lounge/nikke/home');
     // 원본 파일은 건드리지 않았다
     expect(Store.inspect(SQL, new Uint8Array(fs.readFileSync(path.join(__dirname, 'fixtures/duru-v1.sqlite')))).version).toBe(1);
   });

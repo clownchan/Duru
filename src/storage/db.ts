@@ -9,7 +9,7 @@ import type { Meal, MealSlot } from '../domain/meals';
 import type { Game, GameItem, GameSource, SourceStatus, SourceType, Category } from '../domain/games';
 import { CalorieTarget, EMPTY_NUTRITION_PROFILE, Food, NutritionProfile, NutritionSnapshot } from '../domain/nutrition';
 import { searchKey } from '../domain/foodImport';
-import { SEED_GAMES, SEED_V2_UPDATES } from './seed';
+import { SEED_GAMES, SEED_REV, SEED_V2_UPDATES, SEED_V3_GAME_URLS, SEED_V3_RENDER } from './seed';
 
 export const SCHEMA_VERSION = 2;
 
@@ -182,7 +182,22 @@ export class Store {
         if (v === 1) this.seed();
         if (v === 2) this.seedV2();
       }
+      this.seedRevisions();
     });
+  }
+
+  /** 스키마는 그대로 두고 기본 출처만 보강한다(meta.seed_rev로 한 번만). 새 DB는 이미 최신 기본값이라 바뀌는 게 없다. */
+  private seedRevisions() {
+    const r = this.db.exec(`SELECT value FROM meta WHERE key='seed_rev'`);
+    const rev = Number(r[0]?.values[0]?.[0] ?? 0);
+    if (rev >= SEED_REV) return;
+    if (rev < 3) {
+      for (const u of SEED_V3_RENDER) {
+        this.db.run(`UPDATE game_sources SET type='rendered', url=?, note=?, last_status='never', last_message='' WHERE id=? AND type='link' AND url=?`, [u.url, u.note, u.id, u.oldUrl]);
+      }
+      for (const g of SEED_V3_GAME_URLS) this.db.run(`UPDATE games SET official_url=? WHERE id=? AND official_url=?`, [g.url, g.id, g.oldUrl]);
+    }
+    this.db.run(`INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_rev', ?)`, [String(SEED_REV)]);
   }
 
   private seed() {

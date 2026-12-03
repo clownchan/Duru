@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { normalizeUrl, parseEventTimes, fmtKst, htmlToText, classify, sortItems, newOnly, GameItem } from '../src/domain/games';
-import { eternalReturnAdapter, rssAdapter } from '../src/services/adapters';
+import { eternalReturnAdapter, renderedAdapter, rssAdapter } from '../src/services/adapters';
 import { FetchText } from '../src/services/collector';
 import { SEED_GAMES } from '../src/storage/seed';
 import { makeApi } from './helpers';
@@ -127,7 +127,9 @@ describe('수집기: 캐시·중복·상태 구분', () => {
     const r1 = await api['games.refresh']();
     const er = r1.find((r) => r.sourceId === 'er-news')!;
     expect(er).toMatchObject({ status: 'ok', added: 3 });
-    expect(r1.filter((r) => r.status === 'link')).toHaveLength(4);
+    // 링크 모드였던 4개 게임은 '공식 공지 화면 읽기'로 시도한다(가짜 fetch엔 없는 주소라 network)
+    expect(r1.filter((r) => r.status === 'link')).toHaveLength(0);
+    expect(r1.filter((r) => ['nikke-lounge', 'trickcal-lounge', 'azur-news', 'mongil-forum'].includes(r.sourceId)).map((r) => r.status)).toEqual(['network', 'network', 'network', 'network']);
     expect(r1.filter((r) => r.sourceId.endsWith('-json')).map((r) => r.status)).toEqual(['network', 'network']); // 가짜 fetch에 없는 주소
     const r2 = await api['games.refresh']();
     expect(r2.find((r) => r.sourceId === 'er-news')!.added).toBe(0);
@@ -220,5 +222,77 @@ describe('HoYoverse 공식 소식 JSON', () => {
     expect(r2[0].added).toBe(0);
     expect(store.getGameItem(it.id)!.body).toContain('04:59');
     expect(store.listGameItems().filter((i) => i.extId === '167562')).toHaveLength(1);
+  });
+});
+
+describe('공식 공지 화면 읽기(rendered)', () => {
+  const snap = (url: string, links: { href: string; text: string; ctx?: string; section?: string }[], text = '') =>
+    JSON.stringify({ url, text, links: links.map((l) => ({ ctx: l.text, section: '', ...l })) });
+
+  it('네이버 라운지 홈: 공지·이벤트 영역 글만, 같은 글은 한 번만', () => {
+    const page = 'https://game.naver.com/lounge/nikke/home';
+    const body = snap(page, [
+      { href: 'https://game.naver.com/lounge/nikke/board/detail/9001', text: '공지\n[점검] 12월 4일 정기 점검 안내\n2026.12.02.', section: '공지사항' },
+      { href: 'https://game.naver.com/lounge/nikke/board/detail/9001', text: '', section: '공지사항' },
+      { href: 'https://game.naver.com/lounge/nikke/board/detail/9002', text: '홀리데이 이벤트 보상 안내', ctx: '홀리데이 이벤트 보상 안내\n2026.12.01. 12:00 ~ 12.15 23:59 (KST)', section: '이벤트' },
+      { href: 'https://game.naver.com/lounge/nikke/board/detail/9100', text: '오늘 가챠 망했어요', section: '자유게시판' },
+      { href: 'https://game.naver.com/lounge/Trickcal/board/detail/1', text: '다른 라운지 글', section: '공지사항' },
+      { href: 'https://game.naver.com/lounge/nikke/board/1', text: '공지사항 더보기', section: '공지사항' },
+    ]);
+    const items = renderedAdapter.parse(body, page);
+    expect(items.map((i) => i.extId)).toEqual(['9001', '9002']);
+    expect(items[0]).toMatchObject({ title: '[점검] 12월 4일 정기 점검 안내', url: 'https://game.naver.com/lounge/nikke/board/detail/9001' });
+    expect(fmtKst(items[0].publishedAt!).slice(0, 10)).toBe('2026.12.02');
+    expect(items[1].excerpt).toContain('12.15 23:59');
+  });
+
+  it('넷마블 포럼: 같은 게시판의 view 글만', () => {
+    const page = 'https://forum.netmarble.com/stardive_ko/list/2/1';
+    const items = renderedAdapter.parse(snap(page, [
+      { href: 'https://forum.netmarble.com/stardive_ko/view/2/321', text: '12/3(수) 업데이트 안내', ctx: '공지\n12/3(수) 업데이트 안내\n운영자\n2026-12-02' },
+      { href: 'https://forum.netmarble.com/stardive_ko/view/5/99', text: '자유게시판 글' },
+      { href: 'https://forum.netmarble.com/stardive_ko/list/2/2', text: '2' },
+    ]), page);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ extId: '321', title: '12/3(수) 업데이트 안내' });
+    expect(fmtKst(items[0].publishedAt!).slice(0, 10)).toBe('2026.12.02');
+  });
+
+  it('넥슨 공식 사이트: /news 아래 번호 붙은 글(경로·쿼리 둘 다)', () => {
+    const page = 'https://azurpromilia.nexon.com/news/notice';
+    const items = renderedAdapter.parse(snap(page, [
+      { href: 'https://azurpromilia.nexon.com/news/notice/1234', text: '[공지] 서버 점검 안내' },
+      { href: 'https://azurpromilia.nexon.com/news/notice/view?postNo=1240', text: '[이벤트] 출석 이벤트' },
+      { href: 'https://azurpromilia.nexon.com/news/notice?page=2', text: '2' },
+      { href: 'https://azurpromilia.nexon.com/guide/55', text: '가이드' },
+      { href: 'https://www.nexon.com/news/77', text: '다른 사이트' },
+    ]), page);
+    expect(items.map((i) => [i.extId, i.title])).toEqual([['1234', '[공지] 서버 점검 안내'], ['1240', '[이벤트] 출석 이벤트']]);
+  });
+
+  it('글 링크가 없으면 해석 실패, 준비 중 화면은 준비 중', () => {
+    const page = 'https://azurpromilia.nexon.com/news/notice';
+    expect(() => renderedAdapter.parse(snap(page, []), page)).toThrow('공지 글 링크를 찾지 못했어요');
+    expect(() => renderedAdapter.parse(snap(page, [], '서비스 준비 중입니다'), page)).toThrow('준비 중');
+    expect(() => renderedAdapter.parse('<html>', page)).toThrow('해석하지 못했어요');
+  });
+
+  it('수집기는 화면 읽기 출처에만 render 요청을 보내고, 실패해도 캐시를 유지한다', async () => {
+    const calls: [string, boolean][] = [];
+    const nikke = 'https://game.naver.com/lounge/nikke/home';
+    let fail = false;
+    const { api } = await makeApi(['2026-12-03', '09:00'], async (url, opts) => {
+      calls.push([url, !!opts?.render]);
+      if (url !== nikke || fail) throw new Error('offline');
+      return { status: 200, contentType: 'application/json', body: snap(nikke, [{ href: 'https://game.naver.com/lounge/nikke/board/detail/9001', text: '정기 점검 안내', section: '공지사항' }]) };
+    });
+    const r = await api['games.refresh']('nikke-lounge');
+    expect(r[0]).toMatchObject({ status: 'ok', added: 1 });
+    expect(calls).toEqual([[nikke, true]]);
+    await api['games.refresh']();
+    expect(calls.filter(([u]) => u.includes('hoyoverse') || u.includes('playeternalreturn')).every(([, rd]) => !rd)).toBe(true);
+    fail = true;
+    expect((await api['games.refresh']('nikke-lounge'))[0].status).toBe('network');
+    expect(api['games.items']().filter((i) => i.gameId === 'nikke')).toHaveLength(1);
   });
 });

@@ -13,6 +13,7 @@ import { runScan, ReminderSlot } from '../src/domain/reminders';
 import { kstDate, kstToEpoch } from '../src/domain/dates';
 import { isSafeHttpUrl } from '../src/domain/games';
 import { checkNow, installNow, setupUpdater, updateStatus } from './updater';
+import { renderPage } from './render';
 
 const APP_ID = 'app.duru.assistant';
 const isDev = !app.isPackaged;
@@ -348,7 +349,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     SQL = await initSqlJs({ locateFile: () => wasmPath });
     const store = openStore();
-    api = new DuruApi(store, { now: () => Date.now(), fetchText: defaultFetch(), summarizer: currentSummarizer, hasAiKey: () => TEST_AI != null || readAiKey() != null });
+    api = new DuruApi(store, { now: () => Date.now(), fetchText: (() => { const plain = defaultFetch(); return (url: string, opts?: { render?: boolean }) => (opts?.render ? renderPage(url) : plain(url)); })(), summarizer: currentSummarizer, hasAiKey: () => TEST_AI != null || readAiKey() != null });
     setupIpc();
     createWindow();
     createTray();
