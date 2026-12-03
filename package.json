@@ -1,6 +1,6 @@
 {
   "name": "duru",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "두루 - 일상 계획 PC 어시스턴트",
   "main": "dist-electron/main.js",
   "scripts": {

@@ -4,7 +4,8 @@ import { GameSource, normalizeItem, SourceStatus } from '../domain/games';
 import { newId, Store } from '../storage/db';
 import { ADAPTERS, detectPreparing, ParseError, PreparingPageError } from './adapters';
 
-export type FetchText = (url: string) => Promise<{ status: number; body: string; contentType: string }>;
+/** render: 스크립트로 그리는 페이지를 숨은 창으로 열어 링크 목록(JSON)을 받아 온다. 지원하지 않는 환경에서는 예외를 던진다. */
+export type FetchText = (url: string, opts?: { render?: boolean }) => Promise<{ status: number; body: string; contentType: string }>;
 
 export interface SourceResult {
   sourceId: string;
@@ -14,7 +15,7 @@ export interface SourceResult {
   found: number;
 }
 
-export const USER_AGENT = 'Duru/0.2 (desktop; public notice reader)';
+export const USER_AGENT = 'Duru/0.3 (desktop; public notice reader)';
 
 export function defaultFetch(timeoutMs = 15000): FetchText {
   return async (url) => {
@@ -45,7 +46,7 @@ export async function collectSource(store: Store, src: GameSource, fetchText: Fe
   if (!adapter || !adapter.auto) return finish('link', '링크 모드: 공식 페이지를 열어 확인하고 필요하면 수동으로 등록해요.');
   let res;
   try {
-    res = await fetchText(src.url);
+    res = await fetchText(src.url, src.type === 'rendered' ? { render: true } : undefined);
   } catch (e: any) {
     return finish('network', `네트워크 오류: ${e?.name === 'AbortError' ? '시간 초과' : e?.message ?? e}`);
   }

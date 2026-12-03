@@ -60,3 +60,22 @@ describe('브리핑', () => {
     expect(api['today.get']().briefing.top).toMatchObject({ expression: 'empathy', action: { target: 'workout' } });
   });
 });
+
+describe('기본 출처 보강(seed_rev)', () => {
+  it('사용자가 고친 출처는 그대로 두고, 한 번만 적용한다', async () => {
+    const { getSQL } = await import('./helpers');
+    const SQL = await getSQL();
+    const s1 = Store.create(SQL, null);
+    // 0.2.x 상태로 되돌린 뒤 사용자가 몬길 주소를 바꾼 상황
+    s1.run(`UPDATE game_sources SET type='link' WHERE id IN ('azur-news','mongil-forum')`);
+    s1.run(`UPDATE game_sources SET url='https://example.com/mine' WHERE id='mongil-forum'`);
+    s1.run(`DELETE FROM meta WHERE key='seed_rev'`);
+    const s2 = Store.create(SQL, s1.export());
+    const byId = new Map(s2.listSources().map((x) => [x.id, x]));
+    expect(byId.get('azur-news')!.type).toBe('rendered');
+    expect(byId.get('mongil-forum')).toMatchObject({ type: 'link', url: 'https://example.com/mine' });
+    s2.run(`UPDATE game_sources SET type='link' WHERE id='azur-news'`);
+    const s3 = Store.create(SQL, s2.export());
+    expect(s3.listSources().find((x) => x.id === 'azur-news')!.type).toBe('link'); // 다시 바꾸지 않음
+  });
+});

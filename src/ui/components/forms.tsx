@@ -501,6 +501,7 @@ export function SourceForm({ gameId, source }: { gameId: string; source?: { id: 
           <option value="link">링크 모드 (공식 페이지 열기·수동 등록)</option>
           <option value="html-er">이터널 리턴 새소식 목록 (전용 어댑터)</option>
           <option value="hoyo-json">HoYoverse 공식 소식 JSON (스타레일·젠레스 존 제로)</option>
+          <option value="rendered">공식 공지 화면 읽기 (숨은 창으로 목록을 열어 제목·링크만 읽음)</option>
         </select>
       </Field>
       <Field label="주소"><input type="url" value={url} onChange={(e) => setUrl(e.target.value)} /></Field>
