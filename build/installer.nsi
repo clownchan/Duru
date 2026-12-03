@@ -1,8 +1,9 @@
 ; Duru 설치 프로그램 (사용자 단위 설치, 관리자 권한 불필요)
 Unicode true
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 !ifndef VERSION
-  !define VERSION "0.2.0"
+  !define VERSION "0.2.1"
 !endif
 !define APPNAME "Duru"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Duru"
@@ -44,6 +45,8 @@ Section "Install"
   CreateDirectory "$SMPROGRAMS\Duru"
   CreateShortCut "$SMPROGRAMS\Duru\Duru.lnk" "$INSTDIR\Duru.exe" "" "$INSTDIR\icon.ico"
   CreateShortCut "$SMPROGRAMS\Duru\Duru 제거.lnk" "$INSTDIR\Uninstall Duru.exe"
+  ; 자동 업데이트(조용한 설치) 때는 지운 바탕 화면 바로 가기를 되살리지 않는다
+  IfSilent +2
   CreateShortCut "$DESKTOP\Duru.lnk" "$INSTDIR\Duru.exe" "" "$INSTDIR\icon.ico"
   WriteRegStr HKCU "Software\Duru" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "Duru"
@@ -54,6 +57,17 @@ Section "Install"
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
 SectionEnd
+
+; 앱 안 자동 업데이트(조용한 설치, --force-run)가 끝나면 새 버전을 다시 띄운다.
+Function .onInstSuccess
+  IfSilent 0 done
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "--force-run" $R1
+  IfErrors done
+  Exec '"$INSTDIR\Duru.exe"'
+  done:
+FunctionEnd
 
 Section "Uninstall"
   nsExec::Exec 'taskkill /IM Duru.exe /F'

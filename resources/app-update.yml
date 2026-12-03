@@ -1,0 +1,5 @@
+# 자동 업데이트 설정: GitHub Releases(clownchan/Duru)에서 새 버전을 확인한다.
+provider: github
+owner: clownchan
+repo: Duru
+updaterCacheDirName: duru-updater

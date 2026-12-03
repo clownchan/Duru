@@ -1,6 +1,6 @@
 {
   "name": "duru",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "두루 - 일상 계획 PC 어시스턴트",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -9,7 +9,7 @@
     "build": "npm run typecheck && npm run build:main && vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "pack:win": "npm run build && electron-builder --win dir --x64 && node scripts/patch-exe.mjs release/win-unpacked/Duru.exe resources/icon.ico $npm_package_version && node scripts/zip-win.mjs && makensis -DVERSION=$npm_package_version build/installer.nsi",
+    "pack:win": "npm run build && electron-builder --win dir --x64 && node scripts/patch-exe.mjs release/win-unpacked/Duru.exe resources/icon.ico $npm_package_version && node scripts/zip-win.mjs && makensis -DVERSION=$npm_package_version build/installer.nsi && node scripts/latest-yml.mjs",
     "pack:dir": "npm run build && electron-builder --linux dir"
   },
   "keywords": [],
@@ -24,6 +24,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^33.2.1",
     "electron-builder": "^25.1.8",
+    "electron-updater": "^6.8.11",
     "esbuild": "^0.24.0",
     "fast-xml-parser": "^4.5.0",
     "react": "^18.3.1",
@@ -63,6 +64,10 @@
       {
         "from": "resources/tray.png",
         "to": "tray.png"
+      },
+      {
+        "from": "resources/app-update.yml",
+        "to": "app-update.yml"
       }
     ],
     "win": {
