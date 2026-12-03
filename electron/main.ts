@@ -6,6 +6,8 @@ import initSqlJs, { SqlJsStatic } from 'sql.js';
 import { DuruApi, ValidationError } from '../src/services/api';
 import { SCHEMA_VERSION, Store } from '../src/storage/db';
 import { decodeKorean } from '../src/domain/foodImport';
+import { FoodCatalog } from '../src/catalog/catalog';
+import { importKfindFile, ImportReport } from '../src/catalog/importer';
 import { AiError, Summarizer, testSummarizer } from '../src/services/ai';
 import { ANTHROPIC_MODELS, anthropicSummarizer } from '../src/services/anthropic';
 import { defaultFetch } from '../src/services/collector';
@@ -41,6 +43,52 @@ function writeAtomic(file: string, data: Uint8Array) {
   const tmp = `${file}.tmp`;
   fs.writeFileSync(tmp, data);
   fs.renameSync(tmp, file);
+}
+
+// ---------- 식약처 식품 카탈로그(별도 파일) ----------
+const catalogPath = () => path.join(dataDir(), 'food-catalog.sqlite');
+let catalog: FoodCatalog | null = null;
+
+/** 저장된 카탈로그를 연다. 파일이 손상됐으면 옆으로 치워 두고 빈 상태로 시작한다(식사 기록과는 무관). */
+function openCatalog() {
+  const file = catalogPath();
+  if (!fs.existsSync(file)) return;
+  const data = fs.readFileSync(file);
+  if (FoodCatalog.check(SQL, data)) { catalog = FoodCatalog.open(SQL, data); return; }
+  fs.renameSync(file, `${file}.broken-${Date.now()}`);
+}
+
+interface ImportState { running: boolean; fileName: string; index: number; files: number; ratio: number; rows: number; reports: ImportReport[]; error: string | null; finishedAt: number | null }
+let importState: ImportState = { running: false, fileName: '', index: 0, files: 0, ratio: 0, rows: 0, reports: [], error: null, finishedAt: null };
+
+/**
+ * K-FIND 엑셀 파일들을 차례로 가져온다. 파일마다: 지금 카탈로그 사본에 그 구분(음식·가공식품)만 통째로 바꿔 넣고
+ * → 임시 파일에 쓰고 → 이름을 바꿔 교체 → 메모리의 카탈로그를 바꾼다. 어느 단계에서든 실패하면 기존 카탈로그를 그대로 쓴다.
+ */
+async function importCatalogFiles(files: string[]): Promise<ImportState> {
+  if (importState.running) throw new ValidationError('이미 가져오는 중이에요.');
+  importState = { running: true, fileName: '', index: 0, files: files.length, ratio: 0, rows: 0, reports: [], error: null, finishedAt: null };
+  try {
+    for (const [i, file] of files.entries()) {
+      importState = { ...importState, index: i, fileName: path.basename(file), ratio: 0, rows: 0 };
+      const current = fs.existsSync(catalogPath()) ? fs.readFileSync(catalogPath()) : null;
+      const { bytes, report } = await importKfindFile(SQL, current, file, { onProgress: (ratio, rows) => { importState = { ...importState, ratio, rows }; } });
+      fs.mkdirSync(dataDir(), { recursive: true });
+      writeAtomic(catalogPath(), bytes);
+      const next = FoodCatalog.open(SQL, bytes);
+      const prev = catalog;
+      catalog = next;
+      prev?.close();
+      importState = { ...importState, reports: [...importState.reports, report], ratio: 1 };
+      notifyChanged();
+    }
+  } catch (e: any) {
+    importState = { ...importState, error: e instanceof ValidationError || e?.name === 'Error' ? String(e.message) : String(e?.message ?? e) };
+    throw new ValidationError(`${importState.fileName}: ${e?.message ?? e} (기존 식품 DB는 그대로 쓸 수 있어요)`);
+  } finally {
+    importState = { ...importState, running: false, finishedAt: Date.now() };
+  }
+  return importState;
 }
 
 function persist(data: Uint8Array) {
@@ -257,15 +305,31 @@ const MAIN_ONLY: Record<string, (...a: any[]) => any> = {
   'update.check': () => checkNow(),
   'update.install': () => installNow(),
   'games.refreshAll': async () => { await refreshGames(true); return api.store.listSources(); },
-  /** 식약처 식품영양성분 파일(CSV/JSON)을 골라 로컬 검색 색인으로 가져온다. 파일은 이 PC 안에서만 읽는다. */
-  'foods.importFile': async () => {
-    const r = await dialog.showOpenDialog(win!, { title: '식품영양성분 파일 가져오기', properties: ['openFile'], filters: [{ name: '식품영양성분 표준데이터 (CSV, JSON)', extensions: ['csv', 'json'] }] });
-    if (r.canceled || !r.filePaths[0]) return null;
-    const file = r.filePaths[0];
-    if (fs.statSync(file).size > 300 * 1024 * 1024) throw new ValidationError('파일이 너무 커요(300MB 초과).');
-    const { text, encoding } = decodeKorean(fs.readFileSync(file));
-    return api['foods.import'](text, path.basename(file), encoding);
+  /**
+   * 식약처 식품영양성분 DB 파일을 골라 이 PC 안의 검색 DB로 가져온다(여러 개 선택 가능).
+   * K-FIND 엑셀(.xlsx: 음식 DB·가공식품 DB)은 별도 카탈로그로, 예전 CSV/JSON은 기존 방식으로 가져온다.
+   * paths를 주면 대화상자 없이 그 파일을 쓴다(자동 검증용).
+   */
+  'foods.importFile': async (paths?: string[]) => {
+    let files = Array.isArray(paths) ? paths.map(String) : [];
+    if (!files.length) {
+      const r = await dialog.showOpenDialog(win!, { title: '식품영양성분 DB 파일 가져오기', properties: ['openFile', 'multiSelections'], filters: [{ name: '식약처 식품영양성분 DB (xlsx, CSV, JSON)', extensions: ['xlsx', 'csv', 'json'] }] });
+      if (r.canceled || !r.filePaths.length) return null;
+      files = r.filePaths;
+    }
+    const xlsx = files.filter((f) => /\.xlsx$/i.test(f));
+    const legacy = files.filter((f) => !/\.xlsx$/i.test(f));
+    const out: { catalog: ImportReport[]; legacy: { fileName: string; count: number; skipped: number }[] } = { catalog: [], legacy: [] };
+    for (const file of legacy) {
+      if (fs.statSync(file).size > 300 * 1024 * 1024) throw new ValidationError('파일이 너무 커요(300MB 초과).');
+      const { text, encoding } = decodeKorean(fs.readFileSync(file));
+      const r = api['foods.import'](text, path.basename(file), encoding);
+      out.legacy.push({ fileName: path.basename(file), count: r.count, skipped: r.skipped });
+    }
+    if (xlsx.length) out.catalog = (await importCatalogFiles(xlsx)).reports;
+    return out;
   },
+  'foodImport.status': () => importState,
   'ai.setKey': (key: string) => {
     const k = String(key ?? '').trim();
     if (k.length < 20 || /\s/.test(k)) throw new ValidationError('API 키 형식을 확인해 주세요.');
@@ -349,7 +413,8 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     SQL = await initSqlJs({ locateFile: () => wasmPath });
     const store = openStore();
-    api = new DuruApi(store, { now: () => Date.now(), fetchText: (() => { const plain = defaultFetch(); return (url: string, opts?: { render?: boolean }) => (opts?.render ? renderPage(url) : plain(url)); })(), summarizer: currentSummarizer, hasAiKey: () => TEST_AI != null || readAiKey() != null });
+    try { openCatalog(); } catch (e) { console.error('food catalog open failed', e); }
+    api = new DuruApi(store, { catalog: () => catalog, now: () => Date.now(), fetchText: (() => { const plain = defaultFetch(); return (url: string, opts?: { render?: boolean }) => (opts?.render ? renderPage(url) : plain(url)); })(), summarizer: currentSummarizer, hasAiKey: () => TEST_AI != null || readAiKey() != null });
     setupIpc();
     createWindow();
     createTray();
